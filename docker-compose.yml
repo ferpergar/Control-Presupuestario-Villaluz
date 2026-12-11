@@ -1,0 +1,15 @@
+services:
+  cuentas-villaluz:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cuentas-villaluz
+    restart: unless-stopped
+    ports:
+      # Cambia a "127.0.0.1:3000:3000" si expones la app a través de un proxy inverso en el mismo servidor
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+    volumes:
+      - ./data:/app/data

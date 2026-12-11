@@ -1,0 +1,6 @@
+{
+  "name": "Cuentas Villaluz — Clasificador de Gastos Bancarios",
+  "description": "Aplicación autohospedada para importar extractos CSV de tus bancos y clasificar automáticamente tus gastos mensuales mediante reglas por palabras clave.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
