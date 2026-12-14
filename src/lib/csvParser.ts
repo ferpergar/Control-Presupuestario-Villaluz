@@ -13,12 +13,24 @@ export interface ColumnMapping {
   currencyCol: number; // -1 if none
 }
 
+export interface PdfLineSummary {
+  index: number;
+  page: number;
+  text: string;
+  isHeaderCandidate: boolean;
+  isTransactionCandidate: boolean;
+}
+
 export interface ParsedCsvDocument {
   fileName: string;
   inferredBank: string;
   rawLines: string[][];
   headers: string[];
   mapping: ColumnMapping;
+  sourceType?: 'csv' | 'pdf';
+  pdfPageCount?: number;
+  pdfTableStartLine?: number;
+  pdfLines?: PdfLineSummary[];
 }
 
 export async function readCsvFileText(file: File): Promise<string> {
@@ -85,7 +97,7 @@ function detectDelimiter(text: string): string {
   return best;
 }
 
-function normalizeHeader(h: string): string {
+export function normalizeHeader(h: string): string {
   return h
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -102,7 +114,7 @@ function findColumnIndex(headers: string[], patterns: RegExp[], exclude?: number
   return -1;
 }
 
-function detectHeaderRowAndMapping(rawLines: string[][], delimiter: string): ColumnMapping {
+export function detectHeaderRowAndMapping(rawLines: string[][], delimiter: string): ColumnMapping {
   let bestRow = 0;
   let bestScore = -1;
 
@@ -237,15 +249,59 @@ export function parseCsvDocument(fileName: string, text: string): ParsedCsvDocum
     rawLines,
     headers,
     mapping,
+    sourceType: 'csv',
   };
 }
 
-export function parseDateToIso(raw: string): string | null {
+const MONTH_TOKEN_MAP: Record<string, number> = {
+  ene: 1,
+  enero: 1,
+  jan: 1,
+  january: 1,
+  feb: 2,
+  febrero: 2,
+  february: 2,
+  mar: 3,
+  marzo: 3,
+  march: 3,
+  abr: 4,
+  abril: 4,
+  apr: 4,
+  april: 4,
+  may: 5,
+  mayo: 5,
+  jun: 6,
+  junio: 6,
+  june: 6,
+  jul: 7,
+  julio: 7,
+  july: 7,
+  ago: 8,
+  agosto: 8,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  septiembre: 9,
+  september: 9,
+  oct: 10,
+  octubre: 10,
+  october: 10,
+  nov: 11,
+  noviembre: 11,
+  november: 11,
+  dic: 12,
+  diciembre: 12,
+  dec: 12,
+  december: 12,
+};
+
+export function parseDateToIso(raw: string, fallbackYear?: number): string | null {
   const cleaned = raw.trim().replace(/^["']|["']$/g, '');
   if (!cleaned) return null;
 
   // YYYY-MM-DD or YYYY/MM/DD (with optional time)
-  const isoMatch = cleaned.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:\s|T|$)/);
+  const isoMatch = cleaned.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:\s|T|$)/);
   if (isoMatch) {
     const [, y, m, d] = isoMatch;
     const year = Number(y);
@@ -268,6 +324,35 @@ export function parseDateToIso(raw: string): string | null {
     }
   }
 
+  // DD MMM YYYY or DD de MMM de YYYY (e.g. "28 nov 2026", "5 ene. 26")
+  const textMatch = cleaned
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .match(/^(\d{1,2})(?:\s+de)?\s+([a-z]{3,10})\.?(?:\s+(?:de\s+)?(\d{2,4}))?(?:\s|$)/);
+  if (textMatch) {
+    const [, dStr, monStr, yStr] = textMatch;
+    const month = MONTH_TOKEN_MAP[monStr];
+    const day = Number(dStr);
+    const year = yStr ? (yStr.length === 2 ? 2000 + Number(yStr) : Number(yStr)) : fallbackYear;
+    if (month && year && year >= 1990 && year <= 2100 && day >= 1 && day <= 31) {
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+
+  // Short DD/MM or DD-MM when fallbackYear is known (common in bank PDFs)
+  if (fallbackYear && fallbackYear >= 1990 && fallbackYear <= 2100) {
+    const shortMatch = cleaned.match(/^(\d{1,2})[-/.](\d{1,2})(?:\s|$)/);
+    if (shortMatch) {
+      const [, d, m] = shortMatch;
+      const day = Number(d);
+      const month = Number(m);
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+        return `${fallbackYear}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      }
+    }
+  }
+
   return null;
 }
 
@@ -286,11 +371,16 @@ export function parseLocalizedAmount(raw: string): number | null {
     negative = true;
     cleaned = cleaned.slice(1, -1);
   }
-  if (cleaned.startsWith('-')) {
+  if (cleaned.startsWith('-') || cleaned.startsWith('−') || cleaned.startsWith('–')) {
     negative = true;
     cleaned = cleaned.slice(1);
+  } else if (cleaned.endsWith('-') || cleaned.endsWith('−')) {
+    negative = true;
+    cleaned = cleaned.slice(0, -1);
   } else if (cleaned.startsWith('+')) {
     cleaned = cleaned.slice(1);
+  } else if (cleaned.endsWith('+')) {
+    cleaned = cleaned.slice(0, -1);
   }
 
   cleaned = cleaned.replace(/[^0-9.,]/g, '');
@@ -327,7 +417,7 @@ export function parseLocalizedAmount(raw: string): number | null {
   return negative ? -Math.abs(num) : num;
 }
 
-function quickHash(input: string): string {
+export function quickHash(input: string): string {
   let h1 = 0xdeadbeef;
   let h2 = 0x41c6ce57;
   for (let i = 0; i < input.length; i++) {

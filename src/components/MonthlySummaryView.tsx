@@ -55,6 +55,17 @@ interface MonthlySummaryViewProps {
   onQuickCreateRule: (tx: Transaction) => void;
 }
 
+function formatAxisTick(value: number, symbol: string): string {
+  if (value <= 0) return `0 ${symbol}`;
+  if (value >= 1000) {
+    const k = value / 1000;
+    const formatted =
+      k >= 10 ? Math.round(k).toString() : k.toFixed(1).replace('.', ',').replace(/,0$/, '');
+    return `${formatted}k ${symbol}`;
+  }
+  return `${Math.round(value)} ${symbol}`;
+}
+
 export const MonthlySummaryView: React.FC<MonthlySummaryViewProps> = ({
   people,
   categoryGroups,
@@ -449,7 +460,7 @@ export const MonthlySummaryView: React.FC<MonthlySummaryViewProps> = ({
             Controla los gastos de ambos desde un único lugar
           </h1>
           <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-            Una misma persona puede subir los extractos CSV de los dos titulares. Cuentas Villaluz clasifica cada movimiento automáticamente y te muestra el gasto individual de cada uno y el total conjunto, guardando todo en tu servidor propio.
+            Una misma persona puede subir los extractos CSV o PDF de los dos titulares. Cuentas Villaluz clasifica cada movimiento automáticamente y te muestra el gasto individual de cada uno y el total conjunto, guardando todo en tu servidor propio.
           </p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
@@ -458,7 +469,7 @@ export const MonthlySummaryView: React.FC<MonthlySummaryViewProps> = ({
               className="inline-flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white whitespace-nowrap shrink-0"
             >
               <Upload className="h-4 w-4" />
-              Importar CSV
+              Importar CSV / PDF
             </button>
             <button
               type="button"
@@ -892,7 +903,13 @@ export const MonthlySummaryView: React.FC<MonthlySummaryViewProps> = ({
       </div>
 
       {/* 2-Column Analytics Split */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-stretch">
+      <div
+        className={`grid grid-cols-1 gap-6 lg:grid-cols-12 ${
+          breakdownMode === 'flat' && metrics.breakdown.length > 10
+            ? 'lg:items-start'
+            : 'items-stretch'
+        }`}
+      >
         {/* Category Breakdown (Grouped by Parent Block or Flat Subcategories) */}
         <section className="flex min-w-0 flex-col rounded-lg border border-slate-200 bg-white p-5 lg:col-span-7 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3 dark:border-slate-800">
@@ -1142,8 +1159,12 @@ export const MonthlySummaryView: React.FC<MonthlySummaryViewProps> = ({
         </section>
 
         {/* Monthly Evolution & Top Merchants */}
-        <section className="flex min-w-0 flex-col justify-between overflow-hidden rounded-lg border border-slate-200 bg-white p-5 lg:col-span-5 space-y-6 dark:border-slate-800 dark:bg-slate-900">
-          <div className="min-w-0">
+        <section
+          className={`flex min-w-0 flex-col gap-6 overflow-hidden rounded-lg border border-slate-200 bg-white p-5 lg:col-span-5 dark:border-slate-800 dark:bg-slate-900 ${
+            breakdownMode === 'flat' && metrics.breakdown.length > 10 ? 'lg:sticky lg:top-6' : ''
+          }`}
+        >
+          <div className="flex flex-1 min-w-0 flex-col">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -1200,46 +1221,68 @@ export const MonthlySummaryView: React.FC<MonthlySummaryViewProps> = ({
             </div>
 
             {effectiveChartMode === 'yearly' ? (
-              <div className="mt-5 w-full min-w-0">
-                <div className="grid w-full min-w-0 grid-flow-col auto-cols-fr items-end gap-2 sm:gap-3 border-b border-slate-200 px-1 pb-2 dark:border-slate-800">
-                  {yearlySeries.map((pt) => {
-                    const incH = Math.round((pt.income / maxChartVal) * 132);
-                    const expH = Math.round((pt.expenses / maxChartVal) * 132);
-                    const isSelected = selectedMonth === `YEAR:${pt.year}`;
-                    return (
-                      <button
-                        key={pt.year}
-                        type="button"
-                        onClick={() => onSelectMonth(`YEAR:${pt.year}`)}
-                        title={`Año ${pt.year} (${pt.monthCount} meses) · Ingresos: ${formatCurrency(pt.income, settings.currencySymbol)} · Gastos: ${formatCurrency(pt.expenses, settings.currencySymbol)}`}
-                        className={`flex min-w-0 flex-col items-center justify-end gap-1.5 rounded-t-md px-1 pt-2 pb-1 transition-colors ${
-                          isSelected
-                            ? 'bg-slate-100 dark:bg-slate-800'
-                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                        }`}
-                      >
-                        <div className="flex w-full max-w-[34px] items-end justify-center gap-1 h-36">
-                          <div
-                            className="flex-1 max-w-3.5 rounded-t-xs bg-emerald-600/85 dark:bg-emerald-500/85"
-                            style={{ height: `${Math.max(incH, pt.income > 0 ? 4 : 0)}px` }}
-                          />
-                          <div
-                            className="flex-1 max-w-3.5 rounded-t-xs bg-slate-800 dark:bg-slate-300"
-                            style={{ height: `${Math.max(expH, pt.expenses > 0 ? 4 : 0)}px` }}
-                          />
-                        </div>
-                        <span
-                          className={`text-[11px] font-mono-tabular ${
+              <div className="mt-4 flex flex-1 min-h-[220px] w-full min-w-0 items-stretch gap-2">
+                <div
+                  className="hidden sm:flex flex-col justify-between pb-7 text-right text-[10px] font-mono-tabular text-slate-400 dark:text-slate-500 shrink-0 select-none"
+                  aria-hidden="true"
+                >
+                  <span>{formatAxisTick(maxChartVal, settings.currencySymbol)}</span>
+                  <span>{formatAxisTick(maxChartVal / 2, settings.currencySymbol)}</span>
+                  <span>0</span>
+                </div>
+
+                <div className="relative flex flex-1 min-w-0 flex-col">
+                  <div
+                    className="pointer-events-none absolute inset-x-0 top-0 bottom-7 flex flex-col justify-between"
+                    aria-hidden="true"
+                  >
+                    <div className="border-t border-dashed border-slate-200/80 dark:border-slate-800" />
+                    <div className="border-t border-dashed border-slate-200/80 dark:border-slate-800" />
+                    <div className="border-b border-slate-200 dark:border-slate-700" />
+                  </div>
+
+                  <div className="relative z-10 grid flex-1 w-full min-w-0 grid-flow-col auto-cols-fr items-stretch gap-2 sm:gap-3 px-1">
+                    {yearlySeries.map((pt) => {
+                      const incPct = maxChartVal > 0 ? (pt.income / maxChartVal) * 100 : 0;
+                      const expPct = maxChartVal > 0 ? (pt.expenses / maxChartVal) * 100 : 0;
+                      const isSelected = selectedMonth === `YEAR:${pt.year}`;
+                      return (
+                        <button
+                          key={pt.year}
+                          type="button"
+                          onClick={() => onSelectMonth(`YEAR:${pt.year}`)}
+                          title={`Año ${pt.year} (${pt.monthCount} meses) · Ingresos: ${formatCurrency(pt.income, settings.currencySymbol)} · Gastos: ${formatCurrency(pt.expenses, settings.currencySymbol)}`}
+                          className={`flex min-w-0 flex-col items-center rounded-md px-1 pt-1 transition-colors ${
                             isSelected
-                              ? 'font-semibold text-slate-900 dark:text-slate-100'
-                              : 'text-slate-500 dark:text-slate-400'
+                              ? 'bg-slate-100/90 dark:bg-slate-800/80'
+                              : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
                           }`}
                         >
-                          {pt.year}
-                        </span>
-                      </button>
-                    );
-                  })}
+                          <div className="relative flex-1 w-full">
+                            <div className="absolute inset-0 mx-auto flex w-full max-w-[56px] items-end justify-center gap-1.5">
+                              <div
+                                className="flex-1 max-w-6 rounded-t-xs bg-emerald-600/85 dark:bg-emerald-500/85 transition-all duration-200"
+                                style={{ height: `${pt.income > 0 ? Math.max(incPct, 2.5) : 0}%` }}
+                              />
+                              <div
+                                className="flex-1 max-w-6 rounded-t-xs bg-slate-800 dark:bg-slate-300 transition-all duration-200"
+                                style={{ height: `${pt.expenses > 0 ? Math.max(expPct, 2.5) : 0}%` }}
+                              />
+                            </div>
+                          </div>
+                          <span
+                            className={`mt-1 flex h-6 items-center justify-center text-[11px] font-mono-tabular shrink-0 ${
+                              isSelected
+                                ? 'font-semibold text-slate-900 dark:text-slate-100'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {pt.year}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             ) : (
@@ -1247,83 +1290,107 @@ export const MonthlySummaryView: React.FC<MonthlySummaryViewProps> = ({
                 const isDense = visibleMonthlySeries.length >= 7;
                 const hasScroll = visibleMonthlySeries.length > 12;
                 return (
-                  <div
-                    ref={chartScrollRef}
-                    className={
-                      hasScroll
-                        ? 'mt-5 w-full min-w-0 overflow-x-auto pb-2'
-                        : 'mt-5 w-full min-w-0'
-                    }
-                  >
+                  <div className="mt-4 flex flex-1 min-h-[220px] w-full min-w-0 items-stretch gap-2">
                     <div
-                      className={
-                        hasScroll
-                          ? 'flex w-max min-w-full items-end gap-1 border-b border-slate-200 pb-2 dark:border-slate-800'
-                          : `grid w-full min-w-0 grid-flow-col auto-cols-fr items-end border-b border-slate-200 pb-2 dark:border-slate-800 ${
-                              isDense ? 'gap-0.5 sm:gap-1' : 'gap-2 sm:gap-3 px-1'
-                            }`
-                      }
+                      className="hidden sm:flex flex-col justify-between pb-7 text-right text-[10px] font-mono-tabular text-slate-400 dark:text-slate-500 shrink-0 select-none"
+                      aria-hidden="true"
                     >
-                      {visibleMonthlySeries.map((pt) => {
-                        const incH = Math.round((pt.income / maxChartVal) * 132);
-                        const expH = Math.round((pt.expenses / maxChartVal) * 132);
-                        const isSelected = pt.month === selectedMonth;
-                        const [shortMon, shortYr] = formatMonthShort(pt.month).split(' ');
-                        return (
-                          <button
-                            key={pt.month}
-                            type="button"
-                            onClick={() => onSelectMonth(pt.month)}
-                            title={`${formatMonthLabel(pt.month)} · Ingresos: ${formatCurrency(pt.income, settings.currencySymbol)} · Gastos: ${formatCurrency(pt.expenses, settings.currencySymbol)}`}
-                            className={`flex min-w-0 flex-col items-center justify-end gap-1.5 rounded-t-md pt-2 pb-1 transition-colors ${
-                              hasScroll ? 'w-8 sm:w-9 shrink-0 px-0.5' : isDense ? 'px-0.5' : 'px-1'
-                            } ${
-                              isSelected
-                                ? 'bg-slate-100 dark:bg-slate-800'
-                                : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                            }`}
-                          >
-                            <div
-                              className={`flex w-full items-end justify-center h-36 ${
-                                isDense ? 'max-w-[18px] gap-[2px]' : 'max-w-[28px] gap-1'
-                              }`}
-                            >
-                              <div
-                                className="flex-1 max-w-3 rounded-t-xs bg-emerald-600/85 dark:bg-emerald-500/85"
-                                style={{ height: `${Math.max(incH, pt.income > 0 ? 4 : 0)}px` }}
-                              />
-                              <div
-                                className="flex-1 max-w-3 rounded-t-xs bg-slate-800 dark:bg-slate-300"
-                                style={{ height: `${Math.max(expH, pt.expenses > 0 ? 4 : 0)}px` }}
-                              />
-                            </div>
-                            {isDense ? (
-                              <span
-                                className={`flex flex-col items-center leading-none font-mono-tabular ${
+                      <span>{formatAxisTick(maxChartVal, settings.currencySymbol)}</span>
+                      <span>{formatAxisTick(maxChartVal / 2, settings.currencySymbol)}</span>
+                      <span>0</span>
+                    </div>
+
+                    <div className="relative flex flex-1 min-w-0 flex-col">
+                      <div
+                        className="pointer-events-none absolute inset-x-0 top-0 bottom-7 flex flex-col justify-between"
+                        aria-hidden="true"
+                      >
+                        <div className="border-t border-dashed border-slate-200/80 dark:border-slate-800" />
+                        <div className="border-t border-dashed border-slate-200/80 dark:border-slate-800" />
+                        <div className="border-b border-slate-200 dark:border-slate-700" />
+                      </div>
+
+                      <div
+                        ref={chartScrollRef}
+                        className={
+                          hasScroll
+                            ? 'relative z-10 flex flex-1 w-full min-w-0 overflow-x-auto pb-1'
+                            : 'relative z-10 flex flex-1 w-full min-w-0'
+                        }
+                      >
+                        <div
+                          className={
+                            hasScroll
+                              ? 'flex w-max min-w-full flex-1 items-stretch gap-1'
+                              : `grid w-full min-w-0 flex-1 grid-flow-col auto-cols-fr items-stretch ${
+                                  isDense ? 'gap-0.5 sm:gap-1' : 'gap-2 sm:gap-3 px-1'
+                                }`
+                          }
+                        >
+                          {visibleMonthlySeries.map((pt) => {
+                            const incPct = maxChartVal > 0 ? (pt.income / maxChartVal) * 100 : 0;
+                            const expPct = maxChartVal > 0 ? (pt.expenses / maxChartVal) * 100 : 0;
+                            const isSelected = pt.month === selectedMonth;
+                            const [shortMon, shortYr] = formatMonthShort(pt.month).split(' ');
+                            return (
+                              <button
+                                key={pt.month}
+                                type="button"
+                                onClick={() => onSelectMonth(pt.month)}
+                                title={`${formatMonthLabel(pt.month)} · Ingresos: ${formatCurrency(pt.income, settings.currencySymbol)} · Gastos: ${formatCurrency(pt.expenses, settings.currencySymbol)}`}
+                                className={`flex min-w-0 flex-col items-center rounded-md pt-1 transition-colors ${
+                                  hasScroll ? 'flex-1 min-w-8 sm:min-w-9 shrink-0 px-0.5' : isDense ? 'px-0.5' : 'px-1'
+                                } ${
                                   isSelected
-                                    ? 'font-semibold text-slate-900 dark:text-slate-100'
-                                    : 'text-slate-500 dark:text-slate-400'
+                                    ? 'bg-slate-100/90 dark:bg-slate-800/80'
+                                    : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
                                 }`}
                               >
-                                <span className="text-[9px] tracking-tighter">{shortMon}</span>
-                                {!selectedYearMode && shortYr && (
-                                  <span className="mt-0.5 text-[8px] opacity-75">{shortYr}</span>
+                                <div className="relative flex-1 w-full">
+                                  <div
+                                    className={`absolute inset-0 mx-auto flex w-full items-end justify-center ${
+                                      isDense ? 'max-w-[24px] gap-[3px]' : 'max-w-[44px] gap-1.5'
+                                    }`}
+                                  >
+                                    <div
+                                      className="flex-1 max-w-5 rounded-t-xs bg-emerald-600/85 dark:bg-emerald-500/85 transition-all duration-200"
+                                      style={{ height: `${pt.income > 0 ? Math.max(incPct, 2.5) : 0}%` }}
+                                    />
+                                    <div
+                                      className="flex-1 max-w-5 rounded-t-xs bg-slate-800 dark:bg-slate-300 transition-all duration-200"
+                                      style={{ height: `${pt.expenses > 0 ? Math.max(expPct, 2.5) : 0}%` }}
+                                    />
+                                  </div>
+                                </div>
+                                {isDense ? (
+                                  <span
+                                    className={`mt-1 flex h-6 flex-col items-center justify-center leading-none font-mono-tabular shrink-0 ${
+                                      isSelected
+                                        ? 'font-semibold text-slate-900 dark:text-slate-100'
+                                        : 'text-slate-500 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    <span className="text-[9px] tracking-tighter">{shortMon}</span>
+                                    {!selectedYearMode && shortYr && (
+                                      <span className="mt-0.5 text-[8px] opacity-75">{shortYr}</span>
+                                    )}
+                                  </span>
+                                ) : (
+                                  <span
+                                    className={`mt-1 flex h-6 max-w-full items-center justify-center truncate text-[10px] font-mono-tabular shrink-0 ${
+                                      isSelected
+                                        ? 'font-semibold text-slate-900 dark:text-slate-100'
+                                        : 'text-slate-500 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    {selectedYearMode ? shortMon : formatMonthShort(pt.month)}
+                                  </span>
                                 )}
-                              </span>
-                            ) : (
-                              <span
-                                className={`truncate max-w-full text-[10px] font-mono-tabular ${
-                                  isSelected
-                                    ? 'font-semibold text-slate-900 dark:text-slate-100'
-                                    : 'text-slate-500 dark:text-slate-400'
-                                }`}
-                              >
-                                {selectedYearMode ? shortMon : formatMonthShort(pt.month)}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     </div>
                   </div>
                 );
@@ -1331,7 +1398,7 @@ export const MonthlySummaryView: React.FC<MonthlySummaryViewProps> = ({
             )}
           </div>
 
-          <div>
+          <div className="shrink-0">
             <h3 className="text-xs font-semibold text-slate-700 border-b border-slate-100 pb-2 dark:text-slate-300 dark:border-slate-800">
               Principales comercios del periodo
             </h3>

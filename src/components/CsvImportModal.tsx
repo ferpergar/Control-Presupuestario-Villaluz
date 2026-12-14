@@ -1,5 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { FileSpreadsheet, Upload, X, ChevronDown, ChevronUp, Check } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  FileSpreadsheet,
+  FileText,
+  Loader2,
+  RotateCcw,
+  Table2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { classifyMovement } from '../shared/classifier.ts';
 import type { ClassificationRule, ParsedCsvRow, PersonProfile } from '../shared/types.ts';
 import {
@@ -9,16 +20,23 @@ import {
   type ColumnMapping,
   type ParsedCsvDocument,
 } from '../lib/csvParser.ts';
+import {
+  buildPdfDocumentFromStartLine,
+  parsePdfFile,
+  type ExtractedPdfData,
+} from '../lib/pdfParser.ts';
 import { submitBankImport } from '../lib/api.ts';
 import { formatDateEs, formatSignedCurrency } from '../lib/format.ts';
 
 interface PendingFileEntry {
   id: string;
   doc: ParsedCsvDocument;
+  pdfData?: ExtractedPdfData;
   bankName: string;
   personId: string;
   mapping: ColumnMapping;
   showMapping: boolean;
+  showTableStart: boolean;
 }
 
 interface CsvImportModalProps {
@@ -29,6 +47,10 @@ interface CsvImportModalProps {
   currencySymbol: string;
   onClose: () => void;
   onImported: (summary: { files: number; added: number; duplicates: number }) => Promise<void>;
+}
+
+function isPdfFile(file: File): boolean {
+  return file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
 }
 
 export const CsvImportModal: React.FC<CsvImportModalProps> = ({
@@ -44,6 +66,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
   const [entries, setEntries] = useState<PendingFileEntry[]>([]);
   const [batchPersonId, setBatchPersonId] = useState<string>(defaultPersonId || people[0]?.id || 'person_1');
   const [isDragging, setIsDragging] = useState(false);
+  const [isParsingFiles, setIsParsingFiles] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -80,32 +103,76 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
   async function handleFiles(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
     setErrorMsg(null);
+    setIsParsingFiles(true);
 
     const nextEntries: PendingFileEntry[] = [];
-    for (const file of Array.from(fileList)) {
-      try {
-        const text = await readCsvFileText(file);
-        const doc = parseCsvDocument(file.name, text);
-        nextEntries.push({
-          id: `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          doc,
-          bankName: doc.inferredBank,
-          personId: batchPersonId,
-          mapping: { ...doc.mapping },
-          showMapping: false,
-        });
-      } catch {
-        setErrorMsg(`No se pudo leer el archivo ${file.name}. Comprueba que es un CSV válido.`);
-      }
-    }
+    const errors: string[] = [];
 
-    if (nextEntries.length > 0) {
-      setEntries((prev) => [...prev, ...nextEntries]);
+    try {
+      for (const file of Array.from(fileList)) {
+        try {
+          if (isPdfFile(file)) {
+            const { doc, pdfData } = await parsePdfFile(file);
+            if (pdfData.lines.length === 0) {
+              errors.push(
+                `${file.name}: el PDF no contiene texto seleccionable (puede ser un documento escaneado como imagen).`,
+              );
+              continue;
+            }
+            const detectedRows = extractRowsFromDocument(doc, doc.mapping);
+            nextEntries.push({
+              id: `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              doc,
+              pdfData,
+              bankName: doc.inferredBank,
+              personId: batchPersonId,
+              mapping: { ...doc.mapping },
+              showMapping: false,
+              showTableStart: detectedRows.length === 0,
+            });
+          } else {
+            const text = await readCsvFileText(file);
+            const doc = parseCsvDocument(file.name, text);
+            nextEntries.push({
+              id: `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              doc,
+              bankName: doc.inferredBank,
+              personId: batchPersonId,
+              mapping: { ...doc.mapping },
+              showMapping: false,
+              showTableStart: false,
+            });
+          }
+        } catch {
+          errors.push(`No se pudo leer ${file.name}. Comprueba que es un archivo CSV o PDF válido.`);
+        }
+      }
+
+      if (nextEntries.length > 0) {
+        setEntries((prev) => [...prev, ...nextEntries]);
+      }
+      if (errors.length > 0) {
+        setErrorMsg(errors.join(' '));
+      }
+    } finally {
+      setIsParsingFiles(false);
     }
   }
 
   function updateEntry(id: string, updater: (prev: PendingFileEntry) => PendingFileEntry) {
     setEntries((prev) => prev.map((e) => (e.id === id ? updater(e) : e)));
+  }
+
+  function handleChangePdfStartLine(entryId: string, startLineIndex: number) {
+    updateEntry(entryId, (prev) => {
+      if (!prev.pdfData) return prev;
+      const rebuiltDoc = buildPdfDocumentFromStartLine(prev.pdfData, startLineIndex);
+      return {
+        ...prev,
+        doc: rebuiltDoc,
+        mapping: { ...rebuiltDoc.mapping },
+      };
+    });
   }
 
   function removeEntry(id: string) {
@@ -148,7 +215,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
   }
 
   function handleClose() {
-    if (isSubmitting) return;
+    if (isSubmitting || isParsingFiles) return;
     setErrorMsg(null);
     onClose();
   }
@@ -164,10 +231,10 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <div>
             <h2 id="import-modal-title" className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-              Importar extractos CSV bancarios
+              Importar extractos bancarios (CSV o PDF)
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Asigna cada archivo a su titular para analizar los gastos por separado y en conjunto.
+              Asigna cada archivo a su titular. En PDF detectamos automáticamente dónde empieza la tabla de movimientos y puedes ajustarlo si hace falta.
             </p>
           </div>
           <button
@@ -184,7 +251,9 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
           {/* Default Owner Selector */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/70 px-4 py-3 dark:border-slate-800 dark:bg-slate-800/70">
             <div>
-              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">Titular predeterminado para esta carga</div>
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Titular predeterminado para esta carga
+              </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
                 También podrás cambiar la persona archivo por archivo si subes los de ambos a la vez.
               </div>
@@ -232,17 +301,23 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                 : 'border-slate-300 bg-slate-50/70 hover:border-slate-400 dark:border-slate-700 dark:bg-slate-950/50 dark:hover:border-slate-600'
             }`}
           >
-            <Upload className="h-6 w-6 text-slate-500 dark:text-slate-400" />
+            {isParsingFiles ? (
+              <Loader2 className="h-6 w-6 animate-spin text-slate-500 dark:text-slate-400" />
+            ) : (
+              <Upload className="h-6 w-6 text-slate-500 dark:text-slate-400" />
+            )}
             <p className="mt-3 text-sm font-medium text-slate-900 dark:text-slate-100">
-              Arrastra uno o varios archivos CSV aquí
+              {isParsingFiles
+                ? 'Analizando extracto y detectando la tabla de movimientos...'
+                : 'Arrastra uno o varios archivos CSV o PDF aquí'}
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Los movimientos se clasifican y guardan localmente en tu servidor propio sin salir de él.
+              Lectura 100% local en tu navegador y guardado en tu servidor propio sin enviar archivos fuera.
             </p>
             <input
               ref={fileInputRef}
               type="file"
-              accept=".csv,.txt,text/csv"
+              accept=".csv,.txt,.pdf,text/csv,application/pdf"
               multiple
               className="hidden"
               onChange={(e) => {
@@ -252,10 +327,11 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
             />
             <button
               type="button"
+              disabled={isParsingFiles}
               onClick={() => fileInputRef.current?.click()}
-              className="mt-4 rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-900 transition-colors hover:bg-slate-100 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+              className="mt-4 rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-900 transition-colors hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
             >
-              Seleccionar archivos CSV
+              Seleccionar archivos CSV o PDF
             </button>
           </div>
 
@@ -270,24 +346,45 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
               {entries.map((entry) => {
                 const rows = previewRowsByEntry.get(entry.id) || [];
                 const previewSlice = rows.slice(0, 5);
+                const isPdf = entry.doc.sourceType === 'pdf';
+                const startLine = entry.doc.pdfTableStartLine ?? 0;
+                const startPage = entry.doc.pdfLines?.[startLine]?.page ?? 1;
+
                 return (
-                  <div key={entry.id} className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950/40">
+                  <div
+                    key={entry.id}
+                    className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950/40"
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
                       <div className="flex items-center gap-3 min-w-0">
-                        <FileSpreadsheet className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
+                        {isPdf ? (
+                          <FileText className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                        ) : (
+                          <FileSpreadsheet className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
+                        )}
                         <div className="min-w-0">
                           <div className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
                             {entry.doc.fileName}
                           </div>
-                          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                             <span className="font-mono-tabular">{rows.length} movimientos detectados</span>
                             <span aria-hidden="true">·</span>
-                            <span>Separador «{entry.mapping.delimiter === '\t' ? 'TAB' : entry.mapping.delimiter}»</span>
+                            {isPdf ? (
+                              <span>
+                                PDF ({entry.doc.pdfPageCount || 1}{' '}
+                                {(entry.doc.pdfPageCount || 1) === 1 ? 'pág.' : 'págs.'}) · Tabla desde línea #
+                                {startLine + 1} (Pág. {startPage})
+                              </span>
+                            ) : (
+                              <span>
+                                Separador «{entry.mapping.delimiter === '\t' ? 'TAB' : entry.mapping.delimiter}»
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-3">
+                      <div className="flex flex-wrap items-center gap-2.5">
                         <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
                           <span>Titular</span>
                           <select
@@ -318,6 +415,26 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                           />
                         </label>
 
+                        {isPdf && entry.pdfData && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateEntry(entry.id, (prev) => ({
+                                ...prev,
+                                showTableStart: !prev.showTableStart,
+                              }))
+                            }
+                            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                              entry.showTableStart
+                                ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-200 dark:bg-slate-100 dark:text-slate-900'
+                                : 'border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <Table2 className="h-3.5 w-3.5" />
+                            Inicio tabla
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           onClick={() =>
@@ -343,6 +460,72 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                         </button>
                       </div>
                     </div>
+
+                    {/* PDF Table Start Inspector */}
+                    {isPdf && entry.showTableStart && entry.pdfData && entry.doc.pdfLines && (
+                      <div className="border-b border-slate-200 bg-slate-50/80 px-4 py-3 space-y-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                              Línea de inicio de la tabla de movimientos
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Pulsa la línea donde aparece la cabecera o el primer movimiento para ajustar la lectura del PDF.
+                            </div>
+                          </div>
+                          {startLine !== entry.pdfData.detectedStartLine && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleChangePdfStartLine(entry.id, entry.pdfData!.detectedStartLine)
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              Auto (#{entry.pdfData.detectedStartLine + 1})
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="max-h-48 overflow-y-auto rounded-md border border-slate-200 bg-white divide-y divide-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:divide-slate-800/80">
+                          {entry.doc.pdfLines.slice(0, 80).map((line) => {
+                            const isSelectedStart = line.index === startLine;
+                            const isBeforeStart = line.index < startLine;
+                            return (
+                              <button
+                                key={line.index}
+                                type="button"
+                                onClick={() => handleChangePdfStartLine(entry.id, line.index)}
+                                className={`flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-[11px] font-mono transition-colors ${
+                                  isSelectedStart
+                                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                                    : isBeforeStart
+                                      ? 'text-slate-400 hover:bg-slate-50 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800/50 dark:hover:text-slate-300'
+                                      : 'text-slate-700 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800/50'
+                                }`}
+                              >
+                                <span className="w-8 shrink-0 opacity-65">#{line.index + 1}</span>
+                                <span className="w-10 shrink-0 opacity-65">P.{line.page}</span>
+                                <span className="min-w-0 flex-1 truncate">{line.text}</span>
+                                {isSelectedStart ? (
+                                  <span className="shrink-0 rounded bg-white/20 px-1.5 py-0.5 font-sans text-[10px] font-semibold dark:bg-slate-900/20">
+                                    Inicio tabla
+                                  </span>
+                                ) : line.isHeaderCandidate ? (
+                                  <span className="shrink-0 rounded bg-blue-50 px-1.5 py-0.5 font-sans text-[10px] font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                                    Cabecera
+                                  </span>
+                                ) : line.isTransactionCandidate ? (
+                                  <span className="shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 font-sans text-[10px] font-medium text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                    Movimiento
+                                  </span>
+                                ) : null}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                     {entry.showMapping && (
                       <div className="grid grid-cols-2 gap-3 border-b border-slate-200 bg-slate-50 px-4 py-3 sm:grid-cols-4 dark:border-slate-800 dark:bg-slate-950/60">
@@ -533,7 +716,9 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                                   </td>
                                   <td
                                     className={`px-4 py-2 text-right font-mono-tabular whitespace-nowrap ${
-                                      row.amount < 0 ? 'text-slate-900 dark:text-slate-100' : 'text-emerald-700 dark:text-emerald-400'
+                                      row.amount < 0
+                                        ? 'text-slate-900 dark:text-slate-100'
+                                        : 'text-emerald-700 dark:text-emerald-400'
                                     }`}
                                   >
                                     {formatSignedCurrency(row.amount, currencySymbol)}
@@ -551,7 +736,9 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                       </div>
                     ) : (
                       <div className="px-4 py-4 text-xs text-amber-700 dark:text-amber-400">
-                        No se han detectado filas con fecha e importe válidos. Pulsa «Columnas» para ajustar el mapeo manualmente.
+                        {isPdf
+                          ? 'No se han detectado filas con fecha e importe válidos desde la línea seleccionada. Pulsa «Inicio tabla» para elegir dónde empieza la tabla de movimientos o «Columnas» para ajustar el mapeo.'
+                          : 'No se han detectado filas con fecha e importe válidos. Pulsa «Columnas» para ajustar el mapeo manualmente.'}
                       </div>
                     )}
                   </div>
@@ -571,7 +758,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
             <button
               type="button"
               onClick={handleClose}
-              disabled={isSubmitting}
+              disabled={isSubmitting || isParsingFiles}
               className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               Cancelar
@@ -579,7 +766,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
             <button
               type="button"
               onClick={() => void handleConfirmImport()}
-              disabled={isSubmitting || totalParsedRows === 0}
+              disabled={isSubmitting || isParsingFiles || totalParsedRows === 0}
               className="inline-flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap shrink-0 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
             >
               <Check className="h-3.5 w-3.5" />

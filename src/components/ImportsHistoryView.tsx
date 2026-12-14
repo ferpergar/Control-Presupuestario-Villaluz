@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, FileSpreadsheet, Plus, Trash2, Upload } from 'lucide-react';
+import { Check, FileSpreadsheet, FileText, Plus, Trash2, Upload } from 'lucide-react';
 import type { BankImport, PersonProfile } from '../shared/types.ts';
 import { formatDateEs } from '../lib/format.ts';
 
@@ -125,7 +125,7 @@ export const ImportsHistoryView: React.FC<ImportsHistoryViewProps> = ({
             className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
           >
             <Upload className="h-3.5 w-3.5" />
-            Importar CSV
+            Importar CSV / PDF
           </button>
         </div>
       </div>
@@ -218,7 +218,7 @@ export const ImportsHistoryView: React.FC<ImportsHistoryViewProps> = ({
           <div className="p-10 text-center">
             <p className="text-sm font-medium text-slate-900 dark:text-slate-100">Aún no has importado ningún extracto</p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Sube un archivo CSV de cualquiera de los titulares para empezar a clasificar los gastos mensuales.
+              Sube un archivo CSV o PDF de cualquiera de los titulares para empezar a clasificar los gastos.
             </p>
           </div>
         ) : (
@@ -241,7 +241,11 @@ export const ImportsHistoryView: React.FC<ImportsHistoryViewProps> = ({
                   <tr key={imp.id} className="hover:bg-slate-50/75 dark:hover:bg-slate-800/50">
                     <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
                       <div className="flex items-center gap-2">
-                        <FileSpreadsheet className="h-4 w-4 text-slate-400 shrink-0 dark:text-slate-500" />
+                        {imp.fileName.toLowerCase().endsWith('.pdf') ? (
+                          <FileText className="h-4 w-4 text-red-500 shrink-0 dark:text-red-400" />
+                        ) : (
+                          <FileSpreadsheet className="h-4 w-4 text-slate-400 shrink-0 dark:text-slate-500" />
+                        )}
                         <span className="truncate max-w-xs">{imp.fileName}</span>
                       </div>
                     </td>

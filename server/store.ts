@@ -783,7 +783,10 @@ export async function createRule(input: {
         const next = classifyMovement(tx.rawDescription, tx.amount, db.rules);
         if (
           tx.category !== next.category ||
+          tx.classificationSource !== next.classificationSource ||
           tx.matchedRuleId !== next.matchedRuleId ||
+          tx.matchedKeyword !== next.matchedKeyword ||
+          tx.isRecurring !== next.isRecurring ||
           tx.merchant !== next.merchant
         ) {
           tx.category = next.category;

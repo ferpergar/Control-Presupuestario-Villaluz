@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Pencil, Plus, RefreshCw, RotateCcw, Search, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Pencil, Plus, RefreshCw, RotateCcw, Search, Trash2, X } from 'lucide-react';
 import { classifyMovement } from '../shared/classifier.ts';
 import {
   FALLBACK_EXPENSE_CATEGORY,
@@ -21,6 +21,8 @@ export interface RuleDraft {
   cleanMerchant: string;
   isRecurring: boolean;
   priority: number;
+  sampleRawDescription?: string;
+  sampleAmount?: number;
 }
 
 interface RulesManagerViewProps {
@@ -89,8 +91,52 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
   const [applyToExisting, setApplyToExisting] = useState(true);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
-  const activeDraft = draftToOpen || modalDraft;
+  useEffect(() => {
+    if (draftToOpen) {
+      setModalDraft({ ...draftToOpen });
+      setApplyToExisting(true);
+      setModalError(null);
+      onClearDraftToOpen();
+    }
+  }, [draftToOpen, onClearDraftToOpen]);
+
+  const activeDraft = modalDraft;
+
+  const sampleMatchCheck = useMemo(() => {
+    if (!activeDraft?.sampleRawDescription) return null;
+    const keywords = activeDraft.keywordsText
+      .split(/[\n,;]+/)
+      .map((k) => k.trim())
+      .filter((k) => k.length > 0);
+    if (keywords.length === 0) return { matched: false, keyword: undefined };
+
+    const tempRule: ClassificationRule = {
+      id: '__preview__',
+      name: activeDraft.name || 'Vista previa',
+      keywords,
+      matchType: activeDraft.matchType,
+      appliesTo: activeDraft.appliesTo,
+      category: activeDraft.category,
+      cleanMerchant: activeDraft.cleanMerchant || undefined,
+      isRecurring: activeDraft.isRecurring,
+      priority: activeDraft.priority,
+      enabled: true,
+      isSystem: false,
+      createdAt: '',
+      updatedAt: '',
+    };
+    const res = classifyMovement(
+      activeDraft.sampleRawDescription,
+      activeDraft.sampleAmount ?? -10,
+      [tempRule],
+    );
+    return {
+      matched: res.matchedRuleId === '__preview__',
+      keyword: res.matchedKeyword,
+    };
+  }, [activeDraft]);
 
   const sortedRules = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -117,11 +163,13 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
 
   function openNewRuleModal() {
     onClearDraftToOpen();
+    setModalError(null);
     setModalDraft({ ...EMPTY_DRAFT });
   }
 
   function openEditModal(rule: ClassificationRule) {
     onClearDraftToOpen();
+    setModalError(null);
     setModalDraft({
       editingId: rule.id,
       name: rule.name,
@@ -137,17 +185,22 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
 
   function closeModal() {
     onClearDraftToOpen();
+    setModalError(null);
     setModalDraft(null);
   }
 
   async function handleSaveDraft(e: React.FormEvent) {
     e.preventDefault();
     if (!activeDraft) return;
+    setModalError(null);
     const keywords = activeDraft.keywordsText
       .split(/[\n,;]+/)
       .map((k) => k.trim())
       .filter((k) => k.length > 0);
-    if (keywords.length === 0) return;
+    if (keywords.length === 0) {
+      setModalError('Debes escribir al menos una palabra clave válida.');
+      return;
+    }
 
     setBusy(true);
     try {
@@ -182,6 +235,8 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
         );
       }
       closeModal();
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : 'No se pudo guardar la regla.');
     } finally {
       setBusy(false);
     }
@@ -208,13 +263,8 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
   }
 
   function updateDraftField<K extends keyof RuleDraft>(key: K, val: RuleDraft[K]) {
-    if (draftToOpen) {
-      // Promote incoming draft into local modalDraft before editing
-      setModalDraft({ ...draftToOpen, [key]: val });
-      onClearDraftToOpen();
-    } else if (modalDraft) {
-      setModalDraft({ ...modalDraft, [key]: val });
-    }
+    setModalError(null);
+    setModalDraft((prev) => (prev ? { ...prev, [key]: val } : prev));
   }
 
   return (
@@ -433,6 +483,12 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
             </div>
 
             <div className="space-y-4 p-6 text-xs">
+              {modalError && (
+                <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
+                  {modalError}
+                </div>
+              )}
+
               <div>
                 <label className="block font-medium text-slate-700 mb-1 dark:text-slate-300">Nombre de la regla</label>
                 <input
@@ -460,6 +516,32 @@ export const RulesManagerView: React.FC<RulesManagerViewProps> = ({
                 <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                   No distingue mayúsculas ni tildes. Si cualquiera de las palabras clave aparece en el concepto, se aplicará esta regla.
                 </p>
+
+                {activeDraft.sampleRawDescription && sampleMatchCheck && (
+                  <div
+                    className={`mt-2 flex items-start gap-2 rounded-md border px-3 py-2 text-[11px] ${
+                      sampleMatchCheck.matched
+                        ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300'
+                        : 'border-amber-200 bg-amber-50/80 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300'
+                    }`}
+                  >
+                    {sampleMatchCheck.matched ? (
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="font-medium">
+                        {sampleMatchCheck.matched
+                          ? 'Coincide con el movimiento original'
+                          : 'No coincide con el concepto original (ajusta la palabra clave)'}
+                      </div>
+                      <div className="mt-0.5 truncate font-mono opacity-80" title={activeDraft.sampleRawDescription}>
+                        {activeDraft.sampleRawDescription}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

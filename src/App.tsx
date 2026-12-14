@@ -67,7 +67,7 @@ const NAV_ITEMS: { id: NavTab; label: string; icon: React.ComponentType<{ classN
   { id: 'movimientos', label: 'Movimientos', icon: ListOrdered },
   { id: 'categorias', label: 'Categorías', icon: FolderTree },
   { id: 'reglas', label: 'Reglas de clasificación', icon: SlidersHorizontal },
-  { id: 'extractos', label: 'Extractos CSV', icon: FileSpreadsheet },
+  { id: 'extractos', label: 'Extractos', icon: FileSpreadsheet },
   { id: 'ajustes', label: 'Ajustes', icon: Settings },
 ];
 
@@ -83,11 +83,84 @@ function readInitialTheme(): ThemePreference {
   return 'light';
 }
 
+const SHORT_CONNECTORS = new Set([
+  'A',
+  'AL',
+  'CON',
+  'DA',
+  'DE',
+  'DEL',
+  'E',
+  'EL',
+  'EN',
+  'LA',
+  'LAS',
+  'LO',
+  'LOS',
+  'O',
+  'POR',
+  'SAN',
+  'Y',
+]);
+
 function suggestKeywordFromTx(tx: Transaction): string {
-  const tokens = normalizeTextForMatch(tx.merchant || tx.rawDescription)
-    .split(/\s+/)
-    .filter((tok) => tok.length >= 3 && !/^\d+$/.test(tok));
-  return tokens.slice(0, 2).join(' ') || tx.merchant.toUpperCase().slice(0, 24);
+  const normalizedRaw = normalizeTextForMatch(tx.rawDescription || tx.merchant);
+  if (!normalizedRaw) return tx.merchant.toUpperCase().slice(0, 24);
+
+  // Strip common bank prefixes while preserving exact remaining substring of normalizedRaw
+  const prefixPatterns = [
+    /^COMPRA\s+TARJ(?:ETA)?\.?\s*(?:\d{4}[*\sX]+\d{4})?\s*/,
+    /^PAGO\s+(?:CON\s+)?TARJETA\s*(?:\d{4}[*\sX]+\d{4})?\s*/,
+    /^PAGO\s+MOVIL\s+/,
+    /^ADEUDO\s+(?:SEPA|DIRECTO|RECIBO)?\s*/,
+    /^RECIBO\s+(?:DOMICILIADO)?\s*/,
+    /^CARGO\s+(?:POR|TARJETA)?\s*/,
+    /^TRANSFERENCIA\s+(?:A\s+FAVOR\s+DE|DE|EMITIDA|RECIBIDA)?\s*/,
+    /^ABONO\s+(?:DE)?\s*/,
+    /^ORDEN\s+DE\s+/,
+  ];
+
+  let segment = normalizedRaw;
+  for (const rx of prefixPatterns) {
+    segment = segment.replace(rx, '');
+  }
+
+  // Prefer the first clause before bullet/pipe/semicolon/comma separators (e.g. "Comercio · Observaciones")
+  const primaryClause = segment.split(/\s*[·|;,]\s*/)[0]?.trim() || segment;
+  // Cut before corporate suffixes like S.A., S.L., S.A.U.
+  const withoutCorp = primaryClause
+    .split(/\s+(?:S\.?A\.?U?\.?|S\.?L\.?U?\.?|B\.?V\.?|INC\.?|LTD\.?)\b/)[0]
+    ?.trim() || primaryClause;
+
+  const words = withoutCorp.split(/\s+/).filter((w) => w.length > 0);
+  const picked: string[] = [];
+  let substantiveCount = 0;
+
+  for (const word of words) {
+    // Stop before pure numbers / card masks once we already have at least one substantive word
+    if (substantiveCount >= 1 && (/^\d+$/.test(word) || /\*{2,}/.test(word))) {
+      break;
+    }
+    picked.push(word);
+    if (word.length >= 3 && !SHORT_CONNECTORS.has(word) && !/^\d+$/.test(word)) {
+      substantiveCount += 1;
+    }
+    if (substantiveCount >= 2 || picked.length >= 4) break;
+  }
+
+  // Trim trailing connectors (e.g. "TIENDA DE" -> "TIENDA")
+  while (picked.length > 1 && SHORT_CONNECTORS.has(picked[picked.length - 1])) {
+    picked.pop();
+  }
+
+  const candidate = picked.join(' ').trim();
+  if (candidate.length >= 3 && normalizedRaw.includes(candidate)) {
+    return candidate;
+  }
+
+  // Guaranteed fallback: first contiguous non-empty chunk directly from normalizedRaw
+  const fallback = withoutCorp.slice(0, 28).trim() || normalizedRaw.slice(0, 28).trim();
+  return normalizedRaw.includes(fallback) ? fallback : normalizedRaw.slice(0, 28).trim();
 }
 
 export default function App() {
@@ -286,15 +359,25 @@ export default function App() {
 
   function handleOpenRuleFromTx(tx: Transaction, preferredCategory?: ExpenseCategory) {
     const suggestedKeyword = suggestKeywordFromTx(tx);
+    const rawCandidateCategory =
+      preferredCategory || (tx.amount < 0 ? tx.category : FALLBACK_INCOME_CATEGORY);
+    const validCategory = categories.some((c) => c.name === rawCandidateCategory)
+      ? rawCandidateCategory
+      : tx.amount < 0
+        ? categories.find((c) => c.kind === 'expense')?.name || rawCandidateCategory
+        : FALLBACK_INCOME_CATEGORY;
+
     setRuleDraftToOpen({
-      name: tx.merchant,
+      name: tx.merchant || suggestedKeyword,
       keywordsText: suggestedKeyword,
       matchType: 'contains',
       appliesTo: tx.amount < 0 ? 'expense' : 'income',
-      category: preferredCategory || (tx.amount < 0 ? tx.category : FALLBACK_INCOME_CATEGORY),
+      category: validCategory,
       cleanMerchant: tx.merchant,
       isRecurring: tx.isRecurring,
       priority: 115,
+      sampleRawDescription: tx.rawDescription,
+      sampleAmount: tx.amount,
     });
     setActiveTab('reglas');
   }
@@ -455,7 +538,10 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => {
+                  if (item.id !== 'reglas') setRuleDraftToOpen(null);
+                  setActiveTab(item.id);
+                }}
                 className={`flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   active
                     ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
@@ -507,6 +593,7 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => {
+                      if (item.id !== 'reglas') setRuleDraftToOpen(null);
                       setActiveTab(item.id);
                       setMobileMenuOpen(false);
                     }}
@@ -559,7 +646,7 @@ export default function App() {
               className="inline-flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white whitespace-nowrap shrink-0"
             >
               <Upload className="h-3.5 w-3.5" />
-              Importar CSV
+              Importar CSV / PDF
             </button>
           </div>
         </header>
