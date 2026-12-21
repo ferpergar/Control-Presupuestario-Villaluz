@@ -1,5 +1,8 @@
 services:
   cuentas-villaluz:
+    # Define CUENTAS_IMAGE en .env (ej: ghcr.io/tu-usuario/cuentas-villaluz:latest)
+    # para actualizar con "docker compose pull && docker compose up -d" sin recompilar.
+    image: ${CUENTAS_IMAGE:-cuentas-villaluz:latest}
     build:
       context: .
       dockerfile: Dockerfile
@@ -7,7 +10,7 @@ services:
     restart: unless-stopped
     ports:
       # Cambia a "127.0.0.1:3000:3000" si expones la app a través de un proxy inverso en el mismo servidor
-      - "3000:3000"
+      - "${PORT:-3000}:3000"
     environment:
       NODE_ENV: production
       PORT: "3000"
