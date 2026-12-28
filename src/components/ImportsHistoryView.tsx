@@ -125,7 +125,7 @@ export const ImportsHistoryView: React.FC<ImportsHistoryViewProps> = ({
             className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
           >
             <Upload className="h-3.5 w-3.5" />
-            Importar CSV / PDF
+            Importar CSV / Excel / PDF
           </button>
         </div>
       </div>
@@ -218,7 +218,7 @@ export const ImportsHistoryView: React.FC<ImportsHistoryViewProps> = ({
           <div className="p-10 text-center">
             <p className="text-sm font-medium text-slate-900 dark:text-slate-100">Aún no has importado ningún extracto</p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Sube un archivo CSV o PDF de cualquiera de los titulares para empezar a clasificar los gastos.
+              Sube un archivo CSV, Excel o PDF de cualquiera de los titulares para empezar a clasificar los gastos.
             </p>
           </div>
         ) : (

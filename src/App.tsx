@@ -646,7 +646,7 @@ export default function App() {
               className="inline-flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white whitespace-nowrap shrink-0"
             >
               <Upload className="h-3.5 w-3.5" />
-              Importar CSV / PDF
+              Importar CSV / Excel / PDF
             </button>
           </div>
         </header>

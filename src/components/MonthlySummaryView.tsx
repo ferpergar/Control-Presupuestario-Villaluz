@@ -460,7 +460,7 @@ export const MonthlySummaryView: React.FC<MonthlySummaryViewProps> = ({
             Controla los gastos de ambos desde un único lugar
           </h1>
           <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-            Una misma persona puede subir los extractos CSV o PDF de los dos titulares. Cuentas Villaluz clasifica cada movimiento automáticamente y te muestra el gasto individual de cada uno y el total conjunto, guardando todo en tu servidor propio.
+            Una misma persona puede subir los extractos CSV, Excel o PDF de los dos titulares. Cuentas Villaluz clasifica cada movimiento automáticamente y te muestra el gasto individual de cada uno y el total conjunto, guardando todo en tu servidor propio.
           </p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
@@ -469,7 +469,7 @@ export const MonthlySummaryView: React.FC<MonthlySummaryViewProps> = ({
               className="inline-flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white whitespace-nowrap shrink-0"
             >
               <Upload className="h-4 w-4" />
-              Importar CSV / PDF
+              Importar CSV / Excel / PDF
             </button>
             <button
               type="button"
@@ -749,7 +749,7 @@ export const MonthlySummaryView: React.FC<MonthlySummaryViewProps> = ({
                           onClick={() => onOpenImport(row.person.id)}
                           className="rounded px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 whitespace-nowrap"
                         >
-                          + CSV
+                          + Extracto
                         </button>
                       </div>
                     </>

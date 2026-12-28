@@ -440,7 +440,7 @@ export const TransactionsLedgerView: React.FC<TransactionsLedgerViewProps> = ({
               No hay movimientos que coincidan con los filtros
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Ajusta el buscador o importa un nuevo archivo CSV bancario.
+              Ajusta el buscador o importa un nuevo extracto CSV, Excel o PDF.
             </p>
             {transactions.length === 0 && (
               <button
@@ -448,7 +448,7 @@ export const TransactionsLedgerView: React.FC<TransactionsLedgerViewProps> = ({
                 onClick={onOpenImport}
                 className="mt-4 rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
               >
-                Importar CSV
+                Importar extracto
               </button>
             )}
           </div>

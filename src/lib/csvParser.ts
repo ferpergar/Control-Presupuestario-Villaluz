@@ -27,7 +27,10 @@ export interface ParsedCsvDocument {
   rawLines: string[][];
   headers: string[];
   mapping: ColumnMapping;
-  sourceType?: 'csv' | 'pdf';
+  sourceType?: 'csv' | 'excel' | 'pdf';
+  excelSheetName?: string;
+  excelSheetNames?: string[];
+  excelSheetIndex?: number;
   pdfPageCount?: number;
   pdfTableStartLine?: number;
   pdfLines?: PdfLineSummary[];
@@ -114,22 +117,41 @@ function findColumnIndex(headers: string[], patterns: RegExp[], exclude?: number
   return -1;
 }
 
-export function detectHeaderRowAndMapping(rawLines: string[][], delimiter: string): ColumnMapping {
+export function detectHeaderRowAndMapping(
+  rawLines: string[][],
+  delimiter: string,
+  forcedHeaderRowIndex?: number,
+): ColumnMapping {
   let bestRow = 0;
-  let bestScore = -1;
 
-  const limit = Math.min(rawLines.length, 30);
-  for (let i = 0; i < limit; i++) {
-    const row = rawLines[i];
-    if (row.length < 3) continue;
-    const norm = row.map(normalizeHeader);
-    let score = 0;
-    if (norm.some((c) => /^(fecha|f\.?\s*oper|date|started date|booking date|fecha valor)/.test(c))) score += 3;
-    if (norm.some((c) => /(concepto|descrip|movimiento|detalle|description|merchant|payee|asunto)/.test(c))) score += 3;
-    if (norm.some((c) => /(importe|cantidad|amount|monto|cargo|abono|debe|haber|euros)/.test(c))) score += 3;
-    if (score > bestScore) {
-      bestScore = score;
-      bestRow = i;
+  if (
+    typeof forcedHeaderRowIndex === 'number' &&
+    forcedHeaderRowIndex >= 0 &&
+    forcedHeaderRowIndex < rawLines.length
+  ) {
+    bestRow = forcedHeaderRowIndex;
+  } else {
+    let bestScore = -1;
+    const limit = Math.min(rawLines.length, 50);
+    for (let i = 0; i < limit; i++) {
+      const row = rawLines[i];
+      const nonEmptyCount = row.filter((c) => c.trim().length > 0).length;
+      if (nonEmptyCount < 3) continue;
+      const norm = row.map(normalizeHeader);
+      let score = 0;
+      if (norm.some((c) => /^(fecha|f\.?\s*oper|f\.?\s*cont|date|started date|booking date|fecha valor)/.test(c))) {
+        score += 3;
+      }
+      if (norm.some((c) => /(concepto|descrip|movimiento|detalle|operacion|description|merchant|payee|asunto)/.test(c))) {
+        score += 3;
+      }
+      if (norm.some((c) => /(importe|cantidad|amount|monto|cargo|abono|debe|haber|euros)/.test(c))) {
+        score += 3;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestRow = i;
+      }
     }
   }
 
@@ -141,6 +163,7 @@ export function detectHeaderRowAndMapping(rawLines: string[][], delimiter: strin
       /^fecha\s*oper/,
       /^f\.?\s*oper/,
       /^fecha\s*contable/,
+      /^f\.?\s*cont/,
       /^fecha$/,
       /^completed date/,
       /^started date/,
@@ -161,6 +184,7 @@ export function detectHeaderRowAndMapping(rawLines: string[][], delimiter: strin
         /^description$/,
         /^movimiento$/,
         /^detalle$/,
+        /^operacion$/,
         /concepto/,
         /descrip/,
         /merchant/,
@@ -174,7 +198,7 @@ export function detectHeaderRowAndMapping(rawLines: string[][], delimiter: strin
 
   const extraDescCol = findColumnIndex(
     headers,
-    [/mas datos/, /observaciones/, /ampliacion/, /notas/, /memo/, /reference/, /referencia/],
+    [/mas datos/, /observaciones/, /ampliacion/, /notas/, /memo/, /reference/, /referencia/, /comentario/],
     [dateCol, descCol],
   );
 
@@ -200,6 +224,21 @@ export function detectHeaderRowAndMapping(rawLines: string[][], delimiter: strin
 
   const useSplit = amountCol === -1 && debitCol !== -1 && creditCol !== -1;
 
+  let resolvedAmountCol = amountCol;
+  if (resolvedAmountCol === -1) {
+    const nonSaldoIdx = headers.findIndex(
+      (h, idx) =>
+        idx !== dateCol &&
+        idx !== descCol &&
+        idx !== extraDescCol &&
+        idx !== currencyCol &&
+        h.trim().length > 0 &&
+        !/(saldo|balance|fecha|date|valor|divisa|moneda)/.test(normalizeHeader(h)),
+    );
+    resolvedAmountCol =
+      nonSaldoIdx !== -1 ? nonSaldoIdx : Math.min(Math.max(0, headers.length - 1), Math.max(0, descCol + 1));
+  }
+
   return {
     headerRowIndex: bestRow,
     delimiter,
@@ -207,7 +246,7 @@ export function detectHeaderRowAndMapping(rawLines: string[][], delimiter: strin
     descCol,
     extraDescCol,
     amountMode: useSplit ? 'split' : 'single',
-    amountCol: amountCol !== -1 ? amountCol : Math.min(headers.length - 1, Math.max(0, descCol + 1)),
+    amountCol: resolvedAmountCol,
     debitCol: debitCol !== -1 ? debitCol : 0,
     creditCol: creditCol !== -1 ? creditCol : 0,
     currencyCol,

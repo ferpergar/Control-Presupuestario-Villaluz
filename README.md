@@ -1,6 +1,6 @@
 # Cuentas Villaluz
 
-Aplicación autoalojada para clasificar y analizar gastos bancarios (CSV y PDF) con persistencia local en JSON.
+Aplicación autoalojada para clasificar y analizar gastos bancarios (CSV, Excel y PDF) con persistencia local en JSON.
 
 ## Publicar la imagen del contenedor en GitHub (GHCR)
 

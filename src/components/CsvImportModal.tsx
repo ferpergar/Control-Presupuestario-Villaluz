@@ -14,12 +14,19 @@ import {
 import { classifyMovement } from '../shared/classifier.ts';
 import type { ClassificationRule, ParsedCsvRow, PersonProfile } from '../shared/types.ts';
 import {
+  detectHeaderRowAndMapping,
   extractRowsFromDocument,
   parseCsvDocument,
   readCsvFileText,
   type ColumnMapping,
   type ParsedCsvDocument,
 } from '../lib/csvParser.ts';
+import {
+  buildExcelDocumentFromSheet,
+  isExcelFile,
+  parseExcelFile,
+  type ExtractedExcelData,
+} from '../lib/excelParser.ts';
 import {
   buildPdfDocumentFromStartLine,
   parsePdfFile,
@@ -32,6 +39,7 @@ interface PendingFileEntry {
   id: string;
   doc: ParsedCsvDocument;
   pdfData?: ExtractedPdfData;
+  excelData?: ExtractedExcelData;
   bankName: string;
   personId: string;
   mapping: ColumnMapping;
@@ -130,6 +138,23 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
               showMapping: false,
               showTableStart: detectedRows.length === 0,
             });
+          } else if (isExcelFile(file)) {
+            const { doc, excelData } = await parseExcelFile(file);
+            if (excelData.sheets.length === 0) {
+              errors.push(`${file.name}: el archivo Excel no contiene hojas con datos.`);
+              continue;
+            }
+            const detectedRows = extractRowsFromDocument(doc, doc.mapping);
+            nextEntries.push({
+              id: `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              doc,
+              excelData,
+              bankName: doc.inferredBank,
+              personId: batchPersonId,
+              mapping: { ...doc.mapping },
+              showMapping: detectedRows.length === 0,
+              showTableStart: false,
+            });
           } else {
             const text = await readCsvFileText(file);
             const doc = parseCsvDocument(file.name, text);
@@ -144,7 +169,9 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
             });
           }
         } catch {
-          errors.push(`No se pudo leer ${file.name}. Comprueba que es un archivo CSV o PDF válido.`);
+          errors.push(
+            `No se pudo leer ${file.name}. Comprueba que es un archivo CSV, Excel o PDF válido.`,
+          );
         }
       }
 
@@ -171,6 +198,38 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
         ...prev,
         doc: rebuiltDoc,
         mapping: { ...rebuiltDoc.mapping },
+      };
+    });
+  }
+
+  function handleChangeExcelSheet(entryId: string, sheetIndex: number) {
+    updateEntry(entryId, (prev) => {
+      if (!prev.excelData) return prev;
+      const rebuiltDoc = buildExcelDocumentFromSheet(prev.excelData, sheetIndex);
+      return {
+        ...prev,
+        doc: rebuiltDoc,
+        mapping: { ...rebuiltDoc.mapping },
+      };
+    });
+  }
+
+  function handleChangeHeaderRow(entryId: string, headerRowIndex: number) {
+    updateEntry(entryId, (prev) => {
+      const nextMapping = detectHeaderRowAndMapping(
+        prev.doc.rawLines,
+        prev.mapping.delimiter,
+        headerRowIndex,
+      );
+      const nextHeaders = prev.doc.rawLines[nextMapping.headerRowIndex] || [];
+      return {
+        ...prev,
+        doc: {
+          ...prev.doc,
+          headers: nextHeaders,
+          mapping: nextMapping,
+        },
+        mapping: { ...nextMapping },
       };
     });
   }
@@ -231,10 +290,10 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <div>
             <h2 id="import-modal-title" className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-              Importar extractos bancarios (CSV o PDF)
+              Importar extractos bancarios (CSV, Excel o PDF)
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Asigna cada archivo a su titular. En PDF detectamos automáticamente dónde empieza la tabla de movimientos y puedes ajustarlo si hace falta.
+              Asigna cada archivo a su titular. Detectamos automáticamente la hoja, la tabla de movimientos y las columnas en Excel, CSV y PDF.
             </p>
           </div>
           <button
@@ -309,7 +368,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
             <p className="mt-3 text-sm font-medium text-slate-900 dark:text-slate-100">
               {isParsingFiles
                 ? 'Analizando extracto y detectando la tabla de movimientos...'
-                : 'Arrastra uno o varios archivos CSV o PDF aquí'}
+                : 'Arrastra uno o varios archivos CSV, Excel (.xlsx/.xls) o PDF aquí'}
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
               Lectura 100% local en tu navegador y guardado en tu servidor propio sin enviar archivos fuera.
@@ -317,7 +376,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".csv,.txt,.pdf,text/csv,application/pdf"
+              accept=".csv,.txt,.xls,.xlsx,.xlsm,.xlsb,.ods,.pdf,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.oasis.opendocument.spreadsheet,application/pdf"
               multiple
               className="hidden"
               onChange={(e) => {
@@ -331,7 +390,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
               onClick={() => fileInputRef.current?.click()}
               className="mt-4 rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-900 transition-colors hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
             >
-              Seleccionar archivos CSV o PDF
+              Seleccionar archivos CSV, Excel o PDF
             </button>
           </div>
 
@@ -347,6 +406,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                 const rows = previewRowsByEntry.get(entry.id) || [];
                 const previewSlice = rows.slice(0, 5);
                 const isPdf = entry.doc.sourceType === 'pdf';
+                const isExcel = entry.doc.sourceType === 'excel';
                 const startLine = entry.doc.pdfTableStartLine ?? 0;
                 const startPage = entry.doc.pdfLines?.[startLine]?.page ?? 1;
 
@@ -359,6 +419,8 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                       <div className="flex items-center gap-3 min-w-0">
                         {isPdf ? (
                           <FileText className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                        ) : isExcel ? (
+                          <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                         ) : (
                           <FileSpreadsheet className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
                         )}
@@ -375,6 +437,11 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                                 {(entry.doc.pdfPageCount || 1) === 1 ? 'pág.' : 'págs.'}) · Tabla desde línea #
                                 {startLine + 1} (Pág. {startPage})
                               </span>
+                            ) : isExcel ? (
+                              <span>
+                                Excel · Hoja «{entry.doc.excelSheetName || 'Hoja 1'}» · Cabecera fila #
+                                {entry.mapping.headerRowIndex + 1}
+                              </span>
                             ) : (
                               <span>
                                 Separador «{entry.mapping.delimiter === '\t' ? 'TAB' : entry.mapping.delimiter}»
@@ -385,6 +452,24 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2.5">
+                        {isExcel && entry.excelData && entry.excelData.sheets.length > 1 && (
+                          <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                            <span>Hoja</span>
+                            <select
+                              aria-label={`Hoja de ${entry.doc.fileName}`}
+                              value={entry.doc.excelSheetIndex ?? 0}
+                              onChange={(e) => handleChangeExcelSheet(entry.id, Number(e.target.value))}
+                              className="max-w-36 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus:border-slate-400"
+                            >
+                              {entry.excelData.sheets.map((sheet, idx) => (
+                                <option key={`${sheet.name}-${idx}`} value={idx}>
+                                  {sheet.name} ({sheet.detectedRowsCount})
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
+
                         <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
                           <span>Titular</span>
                           <select
@@ -529,6 +614,29 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
 
                     {entry.showMapping && (
                       <div className="grid grid-cols-2 gap-3 border-b border-slate-200 bg-slate-50 px-4 py-3 sm:grid-cols-4 dark:border-slate-800 dark:bg-slate-950/60">
+                        {!isPdf && entry.doc.rawLines.length > 1 && (
+                          <label className="col-span-2 sm:col-span-4 text-xs text-slate-600 dark:text-slate-400">
+                            <span className="block mb-1 font-medium">Fila de cabecera de la tabla</span>
+                            <select
+                              value={entry.mapping.headerRowIndex}
+                              onChange={(e) => handleChangeHeaderRow(entry.id, Number(e.target.value))}
+                              className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                            >
+                              {entry.doc.rawLines.slice(0, 35).map((line, i) => {
+                                const previewText = line
+                                  .filter((c) => c.trim().length > 0)
+                                  .join(' · ')
+                                  .slice(0, 95);
+                                return (
+                                  <option key={i} value={i}>
+                                    Fila #{i + 1}: {previewText || '(vacía)'}
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          </label>
+                        )}
+
                         <label className="text-xs text-slate-600 dark:text-slate-400">
                           <span className="block mb-1 font-medium">Columna Fecha</span>
                           <select
