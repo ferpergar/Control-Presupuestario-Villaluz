@@ -55,6 +55,7 @@ export interface PersonProfile {
   id: string;
   name: string;
   color: string;
+  userId?: string;
   createdAt: string;
 }
 
@@ -100,8 +101,56 @@ export interface AppSettings {
   theme: ThemePreference;
 }
 
-export interface LedgerDatabase {
-  version: number;
+export type UserRole = 'admin' | 'user';
+
+export interface PublicUser {
+  id: string;
+  username: string;
+  displayName: string;
+  color: string;
+  role: UserRole;
+  mustChangePassword: boolean;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredUser extends PublicUser {
+  passwordHash: string | null;
+  initialPasswordUsed?: boolean;
+}
+
+export type WorkspaceType = 'personal' | 'household';
+
+export interface WorkspaceMemberInfo {
+  userId: string;
+  username: string;
+  displayName: string;
+  color: string;
+  role: 'owner' | 'member';
+}
+
+export interface WorkspaceSummary {
+  id: string;
+  name: string;
+  type: WorkspaceType;
+  ownerUserId: string;
+  inviteCode?: string;
+  memberCount: number;
+  members: WorkspaceMemberInfo[];
+  transactionCount: number;
+  createdAt: string;
+}
+
+export interface LedgerWorkspace {
+  id: string;
+  name: string;
+  type: WorkspaceType;
+  ownerUserId: string;
+  memberUserIds: string[];
+  inviteCode?: string;
+  createdAt: string;
+  updatedAt: string;
   people: PersonProfile[];
   categoryGroups: CategoryGroup[];
   categories: CategoryItem[];
@@ -109,4 +158,10 @@ export interface LedgerDatabase {
   transactions: Transaction[];
   rules: ClassificationRule[];
   settings: AppSettings;
+}
+
+export interface LedgerDatabase {
+  version: number;
+  users: StoredUser[];
+  workspaces: LedgerWorkspace[];
 }

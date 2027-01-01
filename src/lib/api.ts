@@ -8,12 +8,35 @@ import type {
   ExpenseCategory,
   ParsedCsvRow,
   PersonProfile,
+  PublicUser,
   RuleAppliesTo,
   RuleMatchType,
   Transaction,
+  UserRole,
+  WorkspaceSummary,
 } from '../shared/types.ts';
 
+export interface AuthStatusResponse {
+  needsAdminSetup: boolean;
+  adminUsername: string;
+  adminUsesEnvOneTimePassword: boolean;
+}
+
+export interface AuthSessionResponse {
+  token: string;
+  expiresAt: number;
+  user: PublicUser;
+  workspaces: WorkspaceSummary[];
+}
+
+export interface AdminUserRow extends PublicUser {
+  householdCount: number;
+  personalTransactionCount: number;
+}
+
 export interface ServerStateResponse {
+  workspace: WorkspaceSummary;
+  workspaces: WorkspaceSummary[];
   people: PersonProfile[];
   categoryGroups: CategoryGroup[];
   categories: CategoryItem[];
@@ -24,24 +47,214 @@ export interface ServerStateResponse {
   storagePath: string;
 }
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+// Held strictly in JS memory (never persisted in localStorage/sessionStorage)
+let inMemoryAuthToken: string | null = null;
+let inMemoryWorkspaceId: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setAuthToken(token: string | null): void {
+  inMemoryAuthToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryAuthToken;
+}
+
+export function setActiveWorkspaceHeader(workspaceId: string | null): void {
+  inMemoryWorkspaceId = workspaceId;
+}
+
+export function registerUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+async function requestJson<T>(
+  url: string,
+  init?: RequestInit & { skipAuthHandling?: boolean },
+): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((init?.headers as Record<string, string>) || {}),
+  };
+
+  if (inMemoryAuthToken) {
+    headers['Authorization'] = `Bearer ${inMemoryAuthToken}`;
+  }
+  if (inMemoryWorkspaceId) {
+    headers['X-Workspace-Id'] = inMemoryWorkspaceId;
+  }
+
   const res = await fetch(url, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers || {}),
-    },
     ...init,
+    headers,
   });
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401 && !init?.skipAuthHandling) {
+      inMemoryAuthToken = null;
+      unauthorizedHandler?.();
+    }
     throw new Error(typeof data?.error === 'string' ? data.error : `Error HTTP ${res.status}`);
   }
   return data as T;
 }
 
-export function fetchLedgerState(): Promise<ServerStateResponse> {
-  return requestJson<ServerStateResponse>('/api/state');
+// ---------------- AUTH ----------------
+
+export function fetchAuthStatus(): Promise<AuthStatusResponse> {
+  return requestJson<AuthStatusResponse>('/api/auth/status', { skipAuthHandling: true });
+}
+
+export function bootstrapAdminApi(newPassword: string): Promise<AuthSessionResponse> {
+  return requestJson<AuthSessionResponse>('/api/auth/bootstrap-admin', {
+    method: 'POST',
+    body: JSON.stringify({ newPassword }),
+    skipAuthHandling: true,
+  });
+}
+
+export function loginApi(username: string, password: string): Promise<AuthSessionResponse> {
+  return requestJson<AuthSessionResponse>('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ username, password }),
+    skipAuthHandling: true,
+  });
+}
+
+export function logoutApi(): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>('/api/auth/logout', {
+    method: 'POST',
+    skipAuthHandling: true,
+  });
+}
+
+export function changePasswordApi(payload: {
+  currentPassword?: string;
+  newPassword: string;
+}): Promise<{ user: PublicUser; workspaces: WorkspaceSummary[] }> {
+  return requestJson('/api/auth/change-password', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+// ---------------- HOUSEHOLDS ("HOGARES") ----------------
+
+export function fetchHouseholdsApi(): Promise<{ workspaces: WorkspaceSummary[] }> {
+  return requestJson('/api/households');
+}
+
+export function createHouseholdApi(payload: {
+  name: string;
+  copyRulesFromWorkspaceId?: string;
+}): Promise<{ workspace: WorkspaceSummary; workspaces: WorkspaceSummary[] }> {
+  return requestJson('/api/households', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function joinHouseholdApi(
+  inviteCode: string,
+): Promise<{ workspace: WorkspaceSummary; workspaces: WorkspaceSummary[] }> {
+  return requestJson('/api/households/join', {
+    method: 'POST',
+    body: JSON.stringify({ inviteCode }),
+  });
+}
+
+export function updateHouseholdApi(
+  id: string,
+  patch: { name?: string; regenerateInviteCode?: boolean },
+): Promise<{ workspace: WorkspaceSummary; workspaces: WorkspaceSummary[] }> {
+  return requestJson(`/api/households/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+}
+
+export function addHouseholdMemberApi(
+  householdId: string,
+  username: string,
+): Promise<{ workspace: WorkspaceSummary; workspaces: WorkspaceSummary[] }> {
+  return requestJson(`/api/households/${encodeURIComponent(householdId)}/members`, {
+    method: 'POST',
+    body: JSON.stringify({ username }),
+  });
+}
+
+export function removeHouseholdMemberApi(
+  householdId: string,
+  userId: string,
+): Promise<{ removed: boolean; workspace?: WorkspaceSummary; workspaces: WorkspaceSummary[] }> {
+  return requestJson(
+    `/api/households/${encodeURIComponent(householdId)}/members/${encodeURIComponent(userId)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+}
+
+export function deleteHouseholdApi(
+  householdId: string,
+): Promise<{ ok: boolean; workspaces: WorkspaceSummary[] }> {
+  return requestJson(`/api/households/${encodeURIComponent(householdId)}`, {
+    method: 'DELETE',
+  });
+}
+
+// ---------------- ADMIN USERS ----------------
+
+export function fetchAdminUsersApi(): Promise<{ users: AdminUserRow[] }> {
+  return requestJson('/api/admin/users');
+}
+
+export function createAdminUserApi(payload: {
+  username: string;
+  displayName?: string;
+  role?: UserRole;
+  temporaryPassword?: string;
+  color?: string;
+  addToHouseholdId?: string;
+}): Promise<{ user: PublicUser; oneTimePassword: string }> {
+  return requestJson('/api/admin/users', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateAdminUserApi(
+  id: string,
+  patch: { displayName?: string; role?: UserRole; active?: boolean; color?: string },
+): Promise<{ user: PublicUser }> {
+  return requestJson(`/api/admin/users/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+}
+
+export function resetAdminUserPasswordApi(
+  id: string,
+  temporaryPassword?: string,
+): Promise<{ user: PublicUser; oneTimePassword: string }> {
+  return requestJson(`/api/admin/users/${encodeURIComponent(id)}/reset-password`, {
+    method: 'POST',
+    body: JSON.stringify({ temporaryPassword }),
+  });
+}
+
+export function deleteAdminUserApi(id: string): Promise<{ ok: boolean }> {
+  return requestJson(`/api/admin/users/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+// ---------------- LEDGER (ACTIVE WORKSPACE) ----------------
+
+export function fetchLedgerState(workspaceId?: string): Promise<ServerStateResponse> {
+  const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
+  return requestJson<ServerStateResponse>(`/api/state${qs}`);
 }
 
 export function createCategoryGroupApi(payload: {

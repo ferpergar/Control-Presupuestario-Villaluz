@@ -14,5 +14,6 @@ services:
     environment:
       NODE_ENV: production
       PORT: "3000"
+      ADMIN_INITIAL_PASSWORD: "${ADMIN_INITIAL_PASSWORD:-}"
     volumes:
       - ./data:/app/data

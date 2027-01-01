@@ -3,11 +3,15 @@ import {
   BarChart3,
   FileSpreadsheet,
   FolderTree,
+  Home,
   ListOrdered,
+  LogOut,
   Menu,
   Settings,
+  Shield,
   SlidersHorizontal,
   Upload,
+  User,
   X,
 } from 'lucide-react';
 import {
@@ -15,7 +19,10 @@ import {
   createCategoryGroupApi,
   createClassificationRule,
   createPersonProfile,
+  fetchAuthStatus,
+  fetchHouseholdsApi,
   fetchLedgerState,
+  logoutApi,
   patchCategoryApi,
   patchCategoryGroupApi,
   patchClassificationRule,
@@ -24,14 +31,19 @@ import {
   patchTransaction,
   reassignImportBatchPerson,
   reclassifyAll,
+  registerUnauthorizedHandler,
   removeCategoryApi,
   removeCategoryGroupApi,
   removeClassificationRule,
   removeImportBatch,
   resetDefaultCategoriesApi,
   resetSystemRules,
+  setActiveWorkspaceHeader,
+  setAuthToken,
   submitBankImport,
   wipeAllImports,
+  type AuthSessionResponse,
+  type AuthStatusResponse,
 } from './lib/api.ts';
 import { extractRowsFromDocument, parseCsvDocument } from './lib/csvParser.ts';
 import { isYearPeriod } from './lib/format.ts';
@@ -47,27 +59,49 @@ import {
   type ClassificationRule,
   type ExpenseCategory,
   type PersonProfile,
+  type PublicUser,
   type RuleAppliesTo,
   type RuleMatchType,
   type ThemePreference,
   type Transaction,
+  type WorkspaceSummary,
 } from './shared/types.ts';
+import { AdminUsersView } from './components/AdminUsersView.tsx';
+import { AuthGateView } from './components/AuthGateView.tsx';
 import { CategoriesManagerView } from './components/CategoriesManagerView.tsx';
 import { CsvImportModal } from './components/CsvImportModal.tsx';
+import { HouseholdsView } from './components/HouseholdsView.tsx';
 import { ImportsHistoryView } from './components/ImportsHistoryView.tsx';
 import { MonthlySummaryView } from './components/MonthlySummaryView.tsx';
 import { RulesManagerView, type RuleDraft } from './components/RulesManagerView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import { TransactionsLedgerView } from './components/TransactionsLedgerView.tsx';
 
-type NavTab = 'resumen' | 'movimientos' | 'categorias' | 'reglas' | 'extractos' | 'ajustes';
+type NavTab =
+  | 'resumen'
+  | 'movimientos'
+  | 'categorias'
+  | 'reglas'
+  | 'extractos'
+  | 'hogares'
+  | 'usuarios'
+  | 'ajustes';
 
-const NAV_ITEMS: { id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+interface NavItem {
+  id: NavTab;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  adminOnly?: boolean;
+}
+
+const ALL_NAV_ITEMS: NavItem[] = [
   { id: 'resumen', label: 'Resumen', icon: BarChart3 },
   { id: 'movimientos', label: 'Movimientos', icon: ListOrdered },
   { id: 'categorias', label: 'Categorías', icon: FolderTree },
   { id: 'reglas', label: 'Reglas de clasificación', icon: SlidersHorizontal },
   { id: 'extractos', label: 'Extractos', icon: FileSpreadsheet },
+  { id: 'hogares', label: 'Hogares', icon: Home },
+  { id: 'usuarios', label: 'Usuarios', icon: Shield, adminOnly: true },
   { id: 'ajustes', label: 'Ajustes', icon: Settings },
 ];
 
@@ -81,6 +115,16 @@ function readInitialTheme(): ThemePreference {
     // Ignore storage errors
   }
   return 'light';
+}
+
+function pickPreferredWorkspaceId(workspaces: WorkspaceSummary[]): string {
+  const householdWithTx = workspaces.find((w) => w.type === 'household' && w.transactionCount > 0);
+  if (householdWithTx) return householdWithTx.id;
+  const firstHousehold = workspaces.find((w) => w.type === 'household');
+  if (firstHousehold) return firstHousehold.id;
+  const personal = workspaces.find((w) => w.type === 'personal');
+  if (personal) return personal.id;
+  return workspaces[0]?.id || '';
 }
 
 const SHORT_CONNECTORS = new Set([
@@ -107,7 +151,6 @@ function suggestKeywordFromTx(tx: Transaction): string {
   const normalizedRaw = normalizeTextForMatch(tx.rawDescription || tx.merchant);
   if (!normalizedRaw) return tx.merchant.toUpperCase().slice(0, 24);
 
-  // Strip common bank prefixes while preserving exact remaining substring of normalizedRaw
   const prefixPatterns = [
     /^COMPRA\s+TARJ(?:ETA)?\.?\s*(?:\d{4}[*\sX]+\d{4})?\s*/,
     /^PAGO\s+(?:CON\s+)?TARJETA\s*(?:\d{4}[*\sX]+\d{4})?\s*/,
@@ -125,19 +168,17 @@ function suggestKeywordFromTx(tx: Transaction): string {
     segment = segment.replace(rx, '');
   }
 
-  // Prefer the first clause before bullet/pipe/semicolon/comma separators (e.g. "Comercio · Observaciones")
   const primaryClause = segment.split(/\s*[·|;,]\s*/)[0]?.trim() || segment;
-  // Cut before corporate suffixes like S.A., S.L., S.A.U.
-  const withoutCorp = primaryClause
-    .split(/\s+(?:S\.?A\.?U?\.?|S\.?L\.?U?\.?|B\.?V\.?|INC\.?|LTD\.?)\b/)[0]
-    ?.trim() || primaryClause;
+  const withoutCorp =
+    primaryClause
+      .split(/\s+(?:S\.?A\.?U?\.?|S\.?L\.?U?\.?|B\.?V\.?|INC\.?|LTD\.?)\b/)[0]
+      ?.trim() || primaryClause;
 
   const words = withoutCorp.split(/\s+/).filter((w) => w.length > 0);
   const picked: string[] = [];
   let substantiveCount = 0;
 
   for (const word of words) {
-    // Stop before pure numbers / card masks once we already have at least one substantive word
     if (substantiveCount >= 1 && (/^\d+$/.test(word) || /\*{2,}/.test(word))) {
       break;
     }
@@ -148,7 +189,6 @@ function suggestKeywordFromTx(tx: Transaction): string {
     if (substantiveCount >= 2 || picked.length >= 4) break;
   }
 
-  // Trim trailing connectors (e.g. "TIENDA DE" -> "TIENDA")
   while (picked.length > 1 && SHORT_CONNECTORS.has(picked[picked.length - 1])) {
     picked.pop();
   }
@@ -158,17 +198,25 @@ function suggestKeywordFromTx(tx: Transaction): string {
     return candidate;
   }
 
-  // Guaranteed fallback: first contiguous non-empty chunk directly from normalizedRaw
   const fallback = withoutCorp.slice(0, 28).trim() || normalizedRaw.slice(0, 28).trim();
   return normalizedRaw.includes(fallback) ? fallback : normalizedRaw.slice(0, 28).trim();
 }
 
 export default function App() {
+  // Authentication & Workspace state
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [currentUser, setCurrentUser] = useState<PublicUser | null>(null);
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>('');
+
+  // Navigation & Modal state
   const [activeTab, setActiveTab] = useState<NavTab>('resumen');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
-  const [importDefaultPersonId, setImportDefaultPersonId] = useState<string>('person_1');
+  const [importDefaultPersonId, setImportDefaultPersonId] = useState<string>('');
 
+  // Active Workspace Ledger state
   const [people, setPeople] = useState<PersonProfile[]>([]);
   const [categoryGroups, setCategoryGroups] = useState<CategoryGroup[]>([]);
   const [categories, setCategories] = useState<CategoryItem[]>([]);
@@ -182,7 +230,7 @@ export default function App() {
   }));
   const [storagePath, setStoragePath] = useState('data/cuentas-villaluz-ledger.json');
 
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
@@ -215,9 +263,56 @@ export default function App() {
     return () => media.removeEventListener('change', applyTheme);
   }, [settings.theme]);
 
-  const loadState = useCallback(async () => {
+  const refreshAuthStatus = useCallback(async () => {
     try {
-      const data = await fetchLedgerState();
+      const status = await fetchAuthStatus();
+      setAuthStatus(status);
+    } catch {
+      setAuthStatus(null);
+    } finally {
+      setAuthLoading(false);
+    }
+  }, []);
+
+  const clearClientSession = useCallback(() => {
+    setAuthToken(null);
+    setActiveWorkspaceHeader(null);
+    setCurrentUser(null);
+    setWorkspaces([]);
+    setActiveWorkspaceId('');
+    setPeople([]);
+    setCategoryGroups([]);
+    setCategories([]);
+    setImports([]);
+    setTransactions([]);
+    setRules([]);
+    setSelectedPerson('ALL');
+    setSelectedMonth('ALL');
+    setSelectedBank('ALL');
+    setSelectedCategory('ALL');
+    setRuleDraftToOpen(null);
+    setActiveTab('resumen');
+    setMobileMenuOpen(false);
+    setErrorBanner(null);
+    setStatusBanner(null);
+  }, []);
+
+  useEffect(() => {
+    void refreshAuthStatus();
+    registerUnauthorizedHandler(() => {
+      clearClientSession();
+      void refreshAuthStatus();
+    });
+    return () => registerUnauthorizedHandler(null);
+  }, [clearClientSession, refreshAuthStatus]);
+
+  const loadState = useCallback(async (workspaceIdOverride?: string) => {
+    setIsLoading(true);
+    try {
+      const data = await fetchLedgerState(workspaceIdOverride);
+      setWorkspaces(data.workspaces);
+      setActiveWorkspaceId(data.workspace.id);
+      setActiveWorkspaceHeader(data.workspace.id);
       setPeople(data.people);
       setCategoryGroups(data.categoryGroups || []);
       setCategories(data.categories || []);
@@ -248,9 +343,99 @@ export default function App() {
     }
   }, []);
 
-  useEffect(() => {
-    void loadState();
-  }, [loadState]);
+  const handleAuthenticated = useCallback(
+    (session: AuthSessionResponse) => {
+      setAuthToken(session.token);
+      setCurrentUser(session.user);
+      setWorkspaces(session.workspaces);
+      setErrorBanner(null);
+      setStatusBanner(null);
+
+      if (!session.user.mustChangePassword) {
+        const wsId = pickPreferredWorkspaceId(session.workspaces);
+        setActiveWorkspaceId(wsId);
+        setActiveWorkspaceHeader(wsId || null);
+        void loadState(wsId || undefined);
+      }
+    },
+    [loadState],
+  );
+
+  const handlePasswordChanged = useCallback(
+    (user: PublicUser, nextWorkspaces: WorkspaceSummary[]) => {
+      setCurrentUser(user);
+      setWorkspaces(nextWorkspaces);
+      const wsId = pickPreferredWorkspaceId(nextWorkspaces);
+      setActiveWorkspaceId(wsId);
+      setActiveWorkspaceHeader(wsId || null);
+      void loadState(wsId || undefined);
+    },
+    [loadState],
+  );
+
+  const handleLogout = useCallback(async () => {
+    try {
+      await logoutApi();
+    } catch {
+      // Ignore logout network error
+    }
+    clearClientSession();
+    await refreshAuthStatus();
+  }, [clearClientSession, refreshAuthStatus]);
+
+  const handleSelectWorkspace = useCallback(
+    (workspaceId: string) => {
+      setActiveWorkspaceId(workspaceId);
+      setActiveWorkspaceHeader(workspaceId);
+      setSelectedPerson('ALL');
+      setSelectedMonth('ALL');
+      setSelectedBank('ALL');
+      setSelectedCategory('ALL');
+      setRuleDraftToOpen(null);
+      setErrorBanner(null);
+      setStatusBanner(null);
+      void loadState(workspaceId);
+    },
+    [loadState],
+  );
+
+  const handleWorkspacesUpdated = useCallback(
+    (nextWorkspaces: WorkspaceSummary[], switchToId?: string) => {
+      setWorkspaces(nextWorkspaces);
+      if (switchToId) {
+        handleSelectWorkspace(switchToId);
+        return;
+      }
+      if (activeWorkspaceId && nextWorkspaces.some((w) => w.id === activeWorkspaceId)) {
+        void loadState(activeWorkspaceId);
+      } else {
+        const fallback = pickPreferredWorkspaceId(nextWorkspaces);
+        if (fallback) handleSelectWorkspace(fallback);
+      }
+    },
+    [activeWorkspaceId, handleSelectWorkspace, loadState],
+  );
+
+  const handleRefreshWorkspaces = useCallback(async () => {
+    try {
+      const res = await fetchHouseholdsApi();
+      setWorkspaces(res.workspaces);
+    } catch {
+      // Ignore refresh errors
+    }
+  }, []);
+
+  const navItems = useMemo(() => {
+    return ALL_NAV_ITEMS.filter((item) => !item.adminOnly || currentUser?.role === 'admin');
+  }, [currentUser?.role]);
+
+  const activeWorkspace = useMemo(() => {
+    return workspaces.find((w) => w.id === activeWorkspaceId) || workspaces[0] || null;
+  }, [workspaces, activeWorkspaceId]);
+
+  const households = useMemo(() => {
+    return workspaces.filter((w) => w.type === 'household');
+  }, [workspaces]);
 
   const availableMonths = useMemo(() => {
     return Array.from(new Set(transactions.map((t) => t.month))).sort((a, b) => b.localeCompare(a));
@@ -263,13 +448,13 @@ export default function App() {
   function openImportModal(personId?: string) {
     const targetPerson =
       personId ||
-      (selectedPerson !== 'ALL' ? selectedPerson : people[0]?.id || 'person_1');
+      (selectedPerson !== 'ALL' ? selectedPerson : people[0]?.id || '');
     setImportDefaultPersonId(targetPerson);
     setImportModalOpen(true);
   }
 
   async function handleImported(summary: { files: number; added: number; duplicates: number }) {
-    await loadState();
+    await loadState(activeWorkspaceId || undefined);
     const dupText = summary.duplicates > 0 ? ` (${summary.duplicates} duplicados omitidos)` : '';
     setStatusBanner(`Importación completada: ${summary.added} movimientos clasificados${dupText}.`);
   }
@@ -279,7 +464,7 @@ export default function App() {
     try {
       let totalAdded = 0;
       let totalDups = 0;
-      const p1 = people[0]?.id || 'person_1';
+      const p1 = people[0]?.id || '';
       const p2 = people[1]?.id || p1;
 
       for (let i = 0; i < SAMPLE_BANK_STATEMENTS.length; i++) {
@@ -295,10 +480,10 @@ export default function App() {
         totalAdded += res.addedCount;
         totalDups += res.skippedDuplicates;
       }
-      await loadState();
+      await loadState(activeWorkspaceId || undefined);
       setStatusBanner(
         totalAdded > 0
-          ? `Cargados ${totalAdded} movimientos de ejemplo repartidos entre ${people[0]?.name || 'Ale'} (BBVA) y ${people[1]?.name || 'Fer'} (Revolut).`
+          ? `Cargados ${totalAdded} movimientos de ejemplo en «${activeWorkspace?.name || 'espacio activo'}».`
           : `Los extractos de ejemplo ya estaban cargados (${totalDups} duplicados omitidos).`,
       );
     } catch (err) {
@@ -330,7 +515,7 @@ export default function App() {
     setErrorBanner(null);
     try {
       await reassignImportBatchPerson(importId, personId);
-      await loadState();
+      await loadState(activeWorkspaceId || undefined);
       setStatusBanner('Titular del extracto actualizado.');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Error al reasignar el extracto.');
@@ -401,7 +586,7 @@ export default function App() {
 
   async function handleDeleteCategoryGroup(id: string, moveToGroupId?: string) {
     await removeCategoryGroupApi(id, moveToGroupId);
-    await loadState();
+    await loadState(activeWorkspaceId || undefined);
   }
 
   async function handleCreateCategory(payload: {
@@ -419,12 +604,12 @@ export default function App() {
     patch: { name?: string; groupId?: string; color?: string; kind?: CategoryKind },
   ) {
     await patchCategoryApi(id, patch);
-    await loadState();
+    await loadState(activeWorkspaceId || undefined);
   }
 
   async function handleDeleteCategory(id: string, replacementCategory?: string) {
     await removeCategoryApi(id, replacementCategory);
-    await loadState();
+    await loadState(activeWorkspaceId || undefined);
   }
 
   async function handleResetDefaultCategories() {
@@ -445,7 +630,7 @@ export default function App() {
     applyToExisting: boolean;
   }): Promise<number> {
     const res = await createClassificationRule(payload);
-    await loadState();
+    await loadState(activeWorkspaceId || undefined);
     return res.reclassifiedCount;
   }
 
@@ -474,7 +659,7 @@ export default function App() {
 
   async function handleReclassifyAll(preserveManual: boolean): Promise<number> {
     const res = await reclassifyAll(preserveManual);
-    await loadState();
+    await loadState(activeWorkspaceId || undefined);
     return res.updatedCount;
   }
 
@@ -485,18 +670,18 @@ export default function App() {
 
   async function handleDeleteImport(id: string) {
     await removeImportBatch(id);
-    await loadState();
+    await loadState(activeWorkspaceId || undefined);
     setStatusBanner('Extracto eliminado del servidor.');
   }
 
   async function handleWipeAll() {
     await wipeAllImports();
-    await loadState();
+    await loadState(activeWorkspaceId || undefined);
     setSelectedPerson('ALL');
     setSelectedMonth('ALL');
     setSelectedBank('ALL');
     setSelectedCategory('ALL');
-    setStatusBanner('Se han borrado todos los extractos importados.');
+    setStatusBanner('Se han borrado todos los extractos del espacio activo.');
   }
 
   async function handleUpdateSettings(patch: Partial<AppSettings>) {
@@ -511,7 +696,96 @@ export default function App() {
     }
   }
 
-  const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label || 'Resumen mensual';
+  // Loading initial auth status
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center">
+        <div className="text-xs text-slate-500 dark:text-slate-400">Cargando Cuentas Villaluz...</div>
+      </div>
+    );
+  }
+
+  // Auth Gate (initial activation, login, or forced password change)
+  if (!currentUser || currentUser.mustChangePassword) {
+    return (
+      <AuthGateView
+        authStatus={authStatus}
+        pendingPasswordUser={currentUser?.mustChangePassword ? currentUser : null}
+        onAuthenticated={handleAuthenticated}
+        onPasswordChanged={handlePasswordChanged}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  const activeNavLabel = navItems.find((n) => n.id === activeTab)?.label || 'Resumen mensual';
+
+  const workspaceSwitcher = (
+    <div className="border-b border-slate-200 px-3 py-3 dark:border-slate-800">
+      <label
+        htmlFor="workspace-switcher-select"
+        className="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500"
+      >
+        <span>Espacio activo</span>
+        <span className="inline-flex items-center gap-1 font-normal normal-case text-slate-500 dark:text-slate-400">
+          {activeWorkspace?.type === 'household' ? (
+            <>
+              <Home className="h-3 w-3" />
+              Hogar
+            </>
+          ) : (
+            <>
+              <User className="h-3 w-3" />
+              Privado
+            </>
+          )}
+        </span>
+      </label>
+      <select
+        id="workspace-switcher-select"
+        value={activeWorkspaceId}
+        onChange={(e) => handleSelectWorkspace(e.target.value)}
+        className="w-full rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-medium text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:focus:border-slate-400"
+      >
+        {workspaces.map((ws) => (
+          <option key={ws.id} value={ws.id}>
+            {ws.type === 'personal' ? `Privado · ${ws.name}` : `Hogar · ${ws.name}`}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+
+  const userFooter = (
+    <div className="border-t border-slate-200 px-3 py-3 dark:border-slate-800">
+      <div className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5">
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className="h-2.5 w-2.5 rounded-xs shrink-0"
+            style={{ backgroundColor: currentUser.color }}
+          />
+          <div className="min-w-0">
+            <div className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+              {currentUser.displayName}
+            </div>
+            <div className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+              @{currentUser.username}
+              {currentUser.role === 'admin' ? ' · Admin' : ''}
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => void handleLogout()}
+          className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+          title="Cerrar sesión"
+          aria-label="Cerrar sesión"
+        >
+          <LogOut className="h-4 w-4" />
+        </button>
+      </div>
+    </div>
+  );
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 flex flex-col lg:flex-row">
@@ -530,8 +804,10 @@ export default function App() {
           </a>
         </div>
 
+        {workspaceSwitcher}
+
         <nav className="flex-1 space-y-1 px-3 py-4" aria-label="Navegación principal">
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
@@ -555,12 +831,7 @@ export default function App() {
           })}
         </nav>
 
-        <div className="border-t border-slate-200 px-5 py-4 text-[11px] text-slate-500 space-y-1 dark:border-slate-800 dark:text-slate-400">
-          <div className="font-medium text-slate-700 dark:text-slate-300">Servidor propio</div>
-          <div className="truncate font-mono" title={storagePath}>
-            {storagePath}
-          </div>
-        </div>
+        {userFooter}
       </aside>
 
       {/* Mobile Drawer Navigation */}
@@ -584,8 +855,9 @@ export default function App() {
                 <X className="h-4 w-4" />
               </button>
             </div>
+            {workspaceSwitcher}
             <nav className="flex-1 space-y-1 p-3">
-              {NAV_ITEMS.map((item) => {
+              {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 return (
@@ -609,6 +881,7 @@ export default function App() {
                 );
               })}
             </nav>
+            {userFooter}
           </aside>
         </div>
       )}
@@ -627,12 +900,12 @@ export default function App() {
               <Menu className="h-4 w-4" />
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="font-display font-semibold text-slate-900 lg:hidden dark:text-slate-100">
-                Cuentas Villaluz
+              <span className="truncate font-medium text-slate-500 dark:text-slate-400">
+                {activeWorkspace?.name || 'Cuentas Villaluz'}
               </span>
-              <span className="text-slate-300 lg:hidden dark:text-slate-700" aria-hidden="true">/</span>
-              <span className="hidden lg:inline text-slate-400 dark:text-slate-500">Cuentas Villaluz</span>
-              <span className="hidden lg:inline text-slate-300 dark:text-slate-700" aria-hidden="true">/</span>
+              <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                /
+              </span>
               <span className="truncate font-medium text-slate-900 dark:text-slate-100">
                 {activeNavLabel}
               </span>
@@ -784,8 +1057,27 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'hogares' && (
+              <HouseholdsView
+                currentUser={currentUser}
+                workspaces={workspaces}
+                activeWorkspaceId={activeWorkspaceId}
+                onSelectWorkspace={handleSelectWorkspace}
+                onWorkspacesUpdated={handleWorkspacesUpdated}
+              />
+            )}
+
+            {activeTab === 'usuarios' && currentUser.role === 'admin' && (
+              <AdminUsersView
+                currentUser={currentUser}
+                households={households}
+                onRefreshWorkspaces={handleRefreshWorkspaces}
+              />
+            )}
+
             {activeTab === 'ajustes' && (
               <SettingsView
+                currentUser={currentUser}
                 settings={settings}
                 storagePath={storagePath}
                 onUpdateSettings={handleUpdateSettings}

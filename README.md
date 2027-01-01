@@ -36,4 +36,11 @@ Si ya tienes el repositorio clonado en tu servidor:
 git pull && docker compose up -d --build
 ```
 
-En ambos casos, `./data/cuentas-villaluz-ledger.json` no se borra ni se sobrescribe.
+En ambos casos, `./data/cuentas-villaluz-ledger.json` no se borra ni se sobrescribe. Si vienes de una versión anterior sin cuentas de usuario, tus reglas, categorías y movimientos previos se migran automáticamente a «Hogar Villaluz» bajo el administrador `FerPerGar`.
+
+## Inicio de sesión, hogares y usuario administrador `FerPerGar`
+
+- Puedes definir la variable de entorno `ADMIN_INITIAL_PASSWORD` en tu `.env` o en `docker-compose.yml` para asignar una clave temporal de un solo uso al administrador `FerPerGar` (deberá cambiarla obligatoriamente en su primer inicio de sesión).
+- Si no defines `ADMIN_INITIAL_PASSWORD`, la primera vez que abras la aplicación verás un formulario de activación única para establecer la contraseña inicial de `FerPerGar`.
+- Desde **Usuarios** (solo visible para administradores), `FerPerGar` puede crear nuevas cuentas con claves de un solo uso, restablecer contraseñas y gestionar roles.
+- Cada usuario cuenta con su **Espacio personal** privado y puede crear o unirse a **Hogares** compartidos mediante código de invitación.
